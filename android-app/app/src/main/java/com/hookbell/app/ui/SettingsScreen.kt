@@ -262,7 +262,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "v2.0.0",
+                        text = "v2.0.1",
                         fontSize = 14.5.sp,
                         color = ios.secondaryLabel
                     )

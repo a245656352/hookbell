@@ -16,7 +16,9 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const TOKEN = (process.env.GITHUB_TOKEN || '').trim();
 const REPO_NAME = (process.argv[2] || 'hookbell').trim();
-const RELEASE_TAG = (process.env.RELEASE_TAG || 'v2.0.0').trim();
+const RELEASE_TAG = (process.env.RELEASE_TAG || 'v2.0.1').trim();
+const RELEASE_TITLE = (process.env.RELEASE_TITLE || `瑞通知 ${RELEASE_TAG}`).trim();
+const COMMIT_MSG = (process.env.COMMIT_MSG || `release(${RELEASE_TAG}): update 瑞通知`).trim();
 const IS_PRIVATE = process.env.GITHUB_PUBLIC === 'true' ? false : (process.env.GITHUB_PRIVATE === 'true');
 
 if (!TOKEN) {
@@ -87,12 +89,12 @@ async function uploadReleaseApk(owner, repo, tag, apkPath) {
       method: 'POST',
       body: JSON.stringify({
         tag_name: tag,
-        name: `瑞通知 ${tag} — iOS 扁平化 UI 全新改版`,
+        name: RELEASE_TITLE,
         body: [
           '## 🎉 更新内容',
-          '- 软件更名为 **瑞通知（RuiNotify）**，全新 iOS 扁平化蓝铃铛图标',
-          '- 全量重写 Android UI：采用 iOS 浅色/纯黑深色分组卡片、极细分割线、大标题导航栏、分段控制器与扁平底部栏',
-          '- 保留完整自托管 Webhook 中继能力、WebSocket 断线重连与离线消息补拉',
+          '- **消息列表新增完整删除管理**：支持顶部「编辑」模式（单服务红标删除/清空消息 + 顶部「清空全部」）、长按服务快捷「清空消息 / 删除通道」',
+          '- **单服务消息流新增删除能力**：支持长按任意通知卡片直接删除、顶部「管理」模式逐条删除或一键清空本服务消息',
+          '- 延续全新 iOS 扁平化风格 UI 与「瑞通知」品牌图标',
           '',
           `> 直接下载下方 \`${apkName}\` 安装到 Android 手机即可覆盖升级（保留原有配置）。`
         ].join('\n'),
@@ -220,7 +222,7 @@ async function main() {
   const commitRes = await ghApi(`/repos/${owner}/${REPO_NAME}/git/commits`, {
     method: 'POST',
     body: JSON.stringify({
-      message: 'feat(v2.0.0): rename app to 瑞通知 and rewrite Android UI in iOS flat style',
+      message: COMMIT_MSG,
       tree: treeRes.data.sha,
       parents: [parentCommitSha]
     })

@@ -3,6 +3,7 @@ package com.hookbell.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,8 +24,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RemoveCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -53,12 +56,16 @@ import com.hookbell.app.ui.theme.IosColors
 @Composable
 fun ContactsScreen(
     uiState: HookBellUiState,
+    isEditing: Boolean,
     onSearchChange: (String) -> Unit,
     onFilterChange: (String) -> Unit,
     onOpenContact: (String) -> Unit,
     onTogglePin: (String) -> Unit,
     onToggleMute: (String) -> Unit,
     onChangeEmoji: (String, String) -> Unit,
+    onClearChannelMessages: (String) -> Unit,
+    onDeleteChannel: (String) -> Unit,
+    onClearAllMessages: () -> Unit,
     onGoSettings: () -> Unit,
     onGoServices: () -> Unit
 ) {
@@ -115,6 +122,9 @@ fun ContactsScreen(
     }
 
     var menuContact by remember { mutableStateOf<ServiceContact?>(null) }
+    var confirmClearContact by remember { mutableStateOf<ServiceContact?>(null) }
+    var confirmDeleteChannelContact by remember { mutableStateOf<ServiceContact?>(null) }
+    var confirmClearAll by remember { mutableStateOf(false) }
 
     val allContacts = uiState.serviceContacts
     val query = uiState.searchQuery.trim().lowercase()
@@ -150,23 +160,50 @@ fun ContactsScreen(
             .fillMaxSize()
             .background(ios.groupedBackground)
     ) {
-        // Pure flat iOS Search + Segmented Control directly on grouped background
+        // Pure flat iOS Search + Segmented Control (or Edit Mode Bulk Clear Bar)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            IosSearchBar(
-                value = uiState.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = "搜索服务或通知"
-            )
-            IosSegmentedControl(
-                items = filterLabels,
-                selectedIndex = filterIndex,
-                onSelect = { onFilterChange(filterKeys[it]) }
-            )
+            if (isEditing) {
+                IosGroupedCard(cornerRadius = 11.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "点左侧红标可清空或删除对应服务",
+                            fontSize = 13.sp,
+                            color = ios.secondaryLabel
+                        )
+                        if (uiState.messages.isNotEmpty()) {
+                            Text(
+                                text = "清空全部",
+                                color = ios.red,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { confirmClearAll = true }
+                            )
+                        }
+                    }
+                }
+            } else {
+                IosSearchBar(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = "搜索服务或通知"
+                )
+                IosSegmentedControl(
+                    items = filterLabels,
+                    selectedIndex = filterIndex,
+                    onSelect = { onFilterChange(filterKeys[it]) }
+                )
+            }
         }
 
         Spacer(Modifier.height(6.dp))
@@ -214,11 +251,13 @@ fun ContactsScreen(
                                 pinnedContacts.forEachIndexed { idx, contact ->
                                     IosContactRow(
                                         contact = contact,
+                                        isEditing = isEditing,
                                         onClick = { onOpenContact(contact.channelId) },
-                                        onLongClick = { menuContact = contact }
+                                        onLongClick = { menuContact = contact },
+                                        onEditDeleteClick = { confirmClearContact = contact }
                                     )
                                     if (idx < pinnedContacts.lastIndex) {
-                                        IosHairlineDivider(startPadding = 72.dp)
+                                        IosHairlineDivider(startPadding = if (isEditing) 104.dp else 72.dp)
                                     }
                                 }
                             }
@@ -236,11 +275,13 @@ fun ContactsScreen(
                                 regularContacts.forEachIndexed { idx, contact ->
                                     IosContactRow(
                                         contact = contact,
+                                        isEditing = isEditing,
                                         onClick = { onOpenContact(contact.channelId) },
-                                        onLongClick = { menuContact = contact }
+                                        onLongClick = { menuContact = contact },
+                                        onEditDeleteClick = { confirmClearContact = contact }
                                     )
                                     if (idx < regularContacts.lastIndex) {
-                                        IosHairlineDivider(startPadding = 72.dp)
+                                        IosHairlineDivider(startPadding = if (isEditing) 104.dp else 72.dp)
                                     }
                                 }
                             }
@@ -251,7 +292,7 @@ fun ContactsScreen(
         }
     }
 
-    // Long-press quick options dialog (iOS flat styling)
+    // Long-press quick options dialog (Pin / Mute / Clear Messages / Delete Channel / Icon)
     menuContact?.let { c ->
         AlertDialog(
             onDismissRequest = { menuContact = null },
@@ -265,7 +306,7 @@ fun ContactsScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         IosSecondaryButton(
                             text = if (c.pinned) "取消置顶" else "置顶服务",
@@ -283,6 +324,30 @@ fun ContactsScreen(
                             },
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IosSecondaryButton(
+                            text = "清空消息",
+                            textColor = ios.red,
+                            icon = Icons.Default.DeleteOutline,
+                            onClick = {
+                                menuContact = null
+                                confirmClearContact = c
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (c.channel != null) {
+                            IosSecondaryButton(
+                                text = "删除通道",
+                                textColor = ios.red,
+                                onClick = {
+                                    menuContact = null
+                                    confirmDeleteChannelContact = c
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
 
                     Text("更换服务图标", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ios.secondaryLabel)
@@ -319,14 +384,135 @@ fun ContactsScreen(
             }
         )
     }
+
+    // Confirm clear messages of a single service (or delete channel directly from edit mode)
+    confirmClearContact?.let { c ->
+        AlertDialog(
+            onDismissRequest = { confirmClearContact = null },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("管理「${c.name}」", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    text = if (c.channel != null) {
+                        "你可以仅清空该服务的历史消息（保留 Webhook 通道），或彻底删除该通道。"
+                    } else {
+                        "将永久删除「${c.name}」下的全部历史消息，此操作无法撤销。"
+                    },
+                    fontSize = 14.sp,
+                    color = ios.secondaryLabel,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (c.channel != null) {
+                        TextButton(
+                            onClick = {
+                                onDeleteChannel(c.channelId)
+                                confirmClearContact = null
+                            }
+                        ) {
+                            Text("删除通道", color = ios.red)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            onClearChannelMessages(c.channelId)
+                            confirmClearContact = null
+                        }
+                    ) {
+                        Text("清空消息", color = ios.red, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearContact = null }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
+
+    // Confirm delete channel
+    confirmDeleteChannelContact?.let { c ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteChannelContact = null },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("删除通道「${c.name}」？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    "删除后该通道的 Webhook 地址将立即失效。",
+                    fontSize = 14.sp,
+                    color = ios.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteChannel(c.channelId)
+                        confirmDeleteChannelContact = null
+                    }
+                ) {
+                    Text("删除", color = ios.red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteChannelContact = null }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
+
+    // Confirm clear all messages
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("清空全部消息？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    "将删除所有服务下的历史推送记录（不会删除已创建的 Webhook 通道）。",
+                    fontSize = 14.sp,
+                    color = ios.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearAllMessages()
+                        confirmClearAll = false
+                    }
+                ) {
+                    Text("全部清空", color = ios.red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun IosContactRow(
     contact: ServiceContact,
+    isEditing: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onEditDeleteClick: () -> Unit
 ) {
     val ios = IosColors
     val latest = contact.latestMessage
@@ -341,12 +527,24 @@ private fun IosContactRow(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = onClick,
+                onClick = if (isEditing) onEditDeleteClick else onClick,
                 onLongClick = onLongClick
             )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isEditing) {
+            Icon(
+                imageVector = Icons.Default.RemoveCircle,
+                contentDescription = "删除或清空",
+                tint = ios.red,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable(onClick = onEditDeleteClick)
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+
         ServiceAvatar(
             name = contact.name,
             channelId = contact.channelId,
@@ -386,13 +584,30 @@ private fun IosContactRow(
                 }
 
                 Spacer(Modifier.width(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = formatContactTime(contact.lastActivityAt),
-                        fontSize = 13.sp,
-                        color = ios.secondaryLabel
-                    )
-                    IosChevron()
+                if (isEditing) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(ios.red)
+                            .clickable(onClick = onEditDeleteClick)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "删除",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = formatContactTime(contact.lastActivityAt),
+                            fontSize = 13.sp,
+                            color = ios.secondaryLabel
+                        )
+                        IosChevron()
+                    }
                 }
             }
 
@@ -437,7 +652,7 @@ private fun IosContactRow(
                 Spacer(Modifier.width(8.dp))
 
                 when {
-                    contact.unreadCount > 0 -> {
+                    !isEditing && contact.unreadCount > 0 -> {
                         Box(
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
@@ -454,7 +669,7 @@ private fun IosContactRow(
                             )
                         }
                     }
-                    contact.muted -> {
+                    !isEditing && contact.muted -> {
                         Icon(
                             Icons.Default.NotificationsOff,
                             contentDescription = "免打扰",

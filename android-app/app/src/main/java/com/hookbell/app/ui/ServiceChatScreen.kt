@@ -1,8 +1,10 @@
 package com.hookbell.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +29,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -67,6 +70,7 @@ fun ServiceChatScreen(
     onBack: () -> Unit,
     onSelectMessage: (WebhookMessage?) -> Unit,
     onDeleteMessage: (Long) -> Unit,
+    onClearMessages: () -> Unit,
     onSendTest: (String) -> Unit,
     onTogglePin: (String) -> Unit,
     onToggleMute: (String) -> Unit,
@@ -76,10 +80,15 @@ fun ServiceChatScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var isEditingMessages by remember { mutableStateOf(false) }
+    var confirmDeleteMsg by remember { mutableStateOf<WebhookMessage?>(null) }
+    var confirmClearAll by remember { mutableStateOf(false) }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.scrollToItem(messages.size - 1)
+        } else {
+            isEditingMessages = false
         }
     }
 
@@ -126,7 +135,7 @@ fun ServiceChatScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .padding(horizontal = 92.dp)
+                            .padding(horizontal = 104.dp)
                     ) {
                         Text(
                             text = contact.name,
@@ -147,28 +156,44 @@ fun ServiceChatScreen(
                         )
                     }
 
-                    // Right more icon in iOS Blue
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showSettingsDialog = true }
-                            .padding(8.dp)
+                    // Right Edit + More actions
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.align(Alignment.CenterEnd)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreHoriz,
-                            contentDescription = "服务设置",
-                            tint = ios.blue,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        if (messages.isNotEmpty()) {
+                            Text(
+                                text = if (isEditingMessages) "完成" else "管理",
+                                color = ios.blue,
+                                fontSize = 15.sp,
+                                fontWeight = if (isEditingMessages) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { isEditingMessages = !isEditingMessages }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showSettingsDialog = true }
+                                .padding(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreHoriz,
+                                contentDescription = "服务设置",
+                                tint = ios.blue,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                 }
                 IosHairlineDivider()
             }
         },
         bottomBar = {
-            val ch = contact.channel
-            if (ch != null) {
+            if (isEditingMessages && messages.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -183,17 +208,43 @@ fun ServiceChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         IosSecondaryButton(
-                            text = "复制 Webhook",
-                            icon = Icons.Default.ContentCopy,
-                            onClick = { copyToClipboard(context, ch.webhookUrl, "Webhook URL 已复制") },
-                            modifier = Modifier.weight(1f)
+                            text = "清空本服务全部消息",
+                            textColor = ios.red,
+                            icon = Icons.Default.DeleteOutline,
+                            onClick = { confirmClearAll = true },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        IosPrimaryButton(
-                            text = "发一条测试",
-                            icon = Icons.Default.Send,
-                            onClick = { onSendTest(ch.id) },
-                            modifier = Modifier.weight(1f)
-                        )
+                    }
+                }
+            } else {
+                val ch = contact.channel
+                if (ch != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ios.barBackground)
+                            .navigationBarsPadding()
+                    ) {
+                        IosHairlineDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            IosSecondaryButton(
+                                text = "复制 Webhook",
+                                icon = Icons.Default.ContentCopy,
+                                onClick = { copyToClipboard(context, ch.webhookUrl, "Webhook URL 已复制") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            IosPrimaryButton(
+                                text = "发一条测试",
+                                icon = Icons.AutoMirrored.Filled.Send,
+                                onClick = { onSendTest(ch.id) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -256,7 +307,10 @@ fun ServiceChatScreen(
                         IosNotificationCard(
                             contact = contact,
                             msg = msg,
+                            isEditing = isEditingMessages,
                             onClick = { onSelectMessage(msg) },
+                            onLongClick = { confirmDeleteMsg = msg },
+                            onDeleteClick = { onDeleteMessage(msg.id) },
                             onCopyCode = { copyToClipboard(context, it, "已复制: $it") },
                             onOpenUrl = { openExternalUrl(context, it) }
                         )
@@ -264,6 +318,77 @@ fun ServiceChatScreen(
                 }
             }
         }
+    }
+
+    // Confirm single message delete on long-press
+    confirmDeleteMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteMsg = null },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("删除这条通知？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    msg.parsedTitle.ifBlank { msg.parsedBody.take(60) },
+                    fontSize = 14.sp,
+                    color = ios.secondaryLabel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteMessage(msg.id)
+                        confirmDeleteMsg = null
+                    }
+                ) {
+                    Text("删除", color = ios.red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteMsg = null }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
+
+    // Confirm clear all messages in current channel
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("清空「${contact.name}」消息？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    "将删除该服务下的全部历史推送记录（不会删除 Webhook 通道）。",
+                    fontSize = 14.sp,
+                    color = ios.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearMessages()
+                        confirmClearAll = false
+                        isEditingMessages = false
+                    }
+                ) {
+                    Text("清空", color = ios.red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
     }
 
     // Raw Payload & Headers Detail Dialog
@@ -409,6 +534,19 @@ fun ServiceChatScreen(
                         )
                     }
 
+                    if (messages.isNotEmpty()) {
+                        IosSecondaryButton(
+                            text = "清空本服务全部消息",
+                            textColor = ios.red,
+                            icon = Icons.Default.DeleteOutline,
+                            onClick = {
+                                showSettingsDialog = false
+                                confirmClearAll = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     contact.channel?.let { ch ->
                         Text("Webhook 地址", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ios.secondaryLabel)
                         Box(
@@ -470,11 +608,15 @@ fun ServiceChatScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun IosNotificationCard(
     contact: ServiceContact,
     msg: WebhookMessage,
+    isEditing: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onDeleteClick: () -> Unit,
     onCopyCode: (String) -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
@@ -485,7 +627,10 @@ private fun IosNotificationCard(
         cornerRadius = 14.dp,
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         Column(
             modifier = Modifier
@@ -493,7 +638,7 @@ private fun IosNotificationCard(
                 .padding(horizontal = 15.dp, vertical = 13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // iOS Notification Header: small squircle avatar + title + priority pill
+            // iOS Notification Header: small squircle avatar + title + priority pill / delete button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -519,7 +664,23 @@ private fun IosNotificationCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (msg.priority.lowercase() in listOf("urgent", "high")) {
+                if (isEditing) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(ios.red)
+                            .clickable(onClick = onDeleteClick)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "删除",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else if (msg.priority.lowercase() in listOf("urgent", "high")) {
                     Spacer(Modifier.width(8.dp))
                     PriorityBadge(msg.priority)
                 }

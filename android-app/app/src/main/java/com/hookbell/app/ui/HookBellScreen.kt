@@ -63,6 +63,7 @@ fun HookBellScreen(viewModel: MainViewModel) {
     // 0: 瑞通知 (消息列表), 1: 服务 (通道与模板), 2: 设置
     var selectedTab by rememberSaveable { mutableIntStateOf(if (uiState.config.isConfigured) 0 else 2) }
     var servicesSubTab by rememberSaveable { mutableIntStateOf(0) } // 0: 通道, 1: 模板
+    var isEditingContacts by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var showCreateTemplateDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -98,6 +99,7 @@ fun HookBellScreen(viewModel: MainViewModel) {
             onBack = { viewModel.closeChannelChat() },
             onSelectMessage = { viewModel.selectMessage(it) },
             onDeleteMessage = { viewModel.deleteMessage(it) },
+            onClearMessages = { viewModel.clearChannelMessages(activeContact.channelId) },
             onSendTest = { viewModel.sendTestWebhook(it) },
             onTogglePin = { viewModel.toggleChannelPinned(it) },
             onToggleMute = { viewModel.toggleChannelMuted(it) },
@@ -175,7 +177,16 @@ fun HookBellScreen(viewModel: MainViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         if (selectedTab == 0 && uiState.config.isConfigured) {
-                            if (uiState.unreadCount > 0) {
+                            if (uiState.serviceContacts.isNotEmpty()) {
+                                Text(
+                                    text = if (isEditingContacts) "完成" else "编辑",
+                                    color = ios.blue,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (isEditingContacts) FontWeight.SemiBold else FontWeight.Medium,
+                                    modifier = Modifier.clickable { isEditingContacts = !isEditingContacts }
+                                )
+                            }
+                            if (!isEditingContacts && uiState.unreadCount > 0) {
                                 Text(
                                     text = "全部已读",
                                     color = ios.blue,
@@ -184,14 +195,16 @@ fun HookBellScreen(viewModel: MainViewModel) {
                                     modifier = Modifier.clickable { viewModel.markAllRead() }
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "刷新",
-                                tint = ios.blue,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clickable { viewModel.refreshAll() }
-                            )
+                            if (!isEditingContacts) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "刷新",
+                                    tint = ios.blue,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clickable { viewModel.refreshAll() }
+                                )
+                            }
                         } else if (selectedTab == 1 && uiState.config.isConfigured) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -249,12 +262,22 @@ fun HookBellScreen(viewModel: MainViewModel) {
             when (selectedTab) {
                 0 -> ContactsScreen(
                     uiState = uiState,
+                    isEditing = isEditingContacts,
                     onSearchChange = { viewModel.updateSearchQuery(it) },
                     onFilterChange = { viewModel.updateContactFilter(it) },
-                    onOpenContact = { viewModel.openChannelChat(it) },
+                    onOpenContact = {
+                        isEditingContacts = false
+                        viewModel.openChannelChat(it)
+                    },
                     onTogglePin = { viewModel.toggleChannelPinned(it) },
                     onToggleMute = { viewModel.toggleChannelMuted(it) },
                     onChangeEmoji = { cid, em -> viewModel.setChannelEmoji(cid, em) },
+                    onClearChannelMessages = { viewModel.clearChannelMessages(it) },
+                    onDeleteChannel = { viewModel.deleteChannel(it) },
+                    onClearAllMessages = {
+                        viewModel.clearAllMessages()
+                        isEditingContacts = false
+                    },
                     onGoSettings = { selectedTab = 2 },
                     onGoServices = { selectedTab = 1 }
                 )

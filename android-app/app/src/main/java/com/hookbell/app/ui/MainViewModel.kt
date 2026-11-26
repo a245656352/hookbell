@@ -420,6 +420,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearChannelMessages(channelId: String) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                if (channelId.startsWith("_name_")) {
+                    val toDelete = _uiState.value.messages.filter { msgChannelKey(it) == channelId }
+                    for (m in toDelete) {
+                        apiClient.deleteMessage(cfg, m.id)
+                    }
+                } else {
+                    apiClient.clearMessages(cfg, channelId)
+                }
+                _uiState.update { state ->
+                    val updatedAll = state.messages.filterNot { msgChannelKey(it) == channelId }
+                    val updatedActive = if (state.activeChannelId == channelId) emptyList() else state.activeChannelMessages
+                    state.copy(
+                        messages = updatedAll,
+                        activeChannelMessages = updatedActive,
+                        unreadCount = updatedAll.count { !it.isRead },
+                        selectedMessage = if (state.activeChannelId == channelId) null else state.selectedMessage
+                    )
+                }
+                _toastEvent.tryEmit("已清空该服务消息")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("清空失败: ${e.message}")
+            }
+        }
+    }
+
+    fun clearAllMessages() {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.clearMessages(cfg, null)
+                _uiState.update { state ->
+                    state.copy(
+                        messages = emptyList(),
+                        activeChannelMessages = emptyList(),
+                        unreadCount = 0,
+                        selectedMessage = null
+                    )
+                }
+                _toastEvent.tryEmit("已清空全部消息")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("清空失败: ${e.message}")
+            }
+        }
+    }
+
     fun createChannel(name: String, priority: String, templateId: String?, secret: String) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
