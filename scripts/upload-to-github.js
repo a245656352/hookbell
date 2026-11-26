@@ -16,8 +16,9 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const TOKEN = (process.env.GITHUB_TOKEN || '').trim();
 const REPO_NAME = (process.argv[2] || 'hookbell').trim();
-const RELEASE_TAG = (process.env.RELEASE_TAG || 'v2.0.1').trim();
+const RELEASE_TAG = (process.env.RELEASE_TAG || 'v2.3.0').trim();
 const RELEASE_TITLE = (process.env.RELEASE_TITLE || `瑞通知 ${RELEASE_TAG}`).trim();
+const RELEASE_NOTES = (process.env.RELEASE_NOTES || '').trim();
 const COMMIT_MSG = (process.env.COMMIT_MSG || `release(${RELEASE_TAG}): update 瑞通知`).trim();
 const IS_PRIVATE = process.env.GITHUB_PUBLIC === 'true' ? false : (process.env.GITHUB_PRIVATE === 'true');
 
@@ -32,7 +33,7 @@ if (!TOKEN) {
 }
 
 const IGNORE_DIRS = new Set(['.git', '.tools', '.kotlin', 'node_modules', 'data', '.gradle', '.idea', 'build', 'dist']);
-const IGNORE_FILES = new Set(['.admin_token', 'local.properties', 'LOCAL_NOTES.md', 'Thumbs.db', '.DS_Store']);
+const IGNORE_FILES = new Set(['.admin_token', 'local.properties', 'LOCAL_NOTES.md', 'services.json', 'Thumbs.db', '.DS_Store']);
 
 function collectFiles(dir, relPrefix = '') {
   const results = [];
@@ -90,11 +91,11 @@ async function uploadReleaseApk(owner, repo, tag, apkPath) {
       body: JSON.stringify({
         tag_name: tag,
         name: RELEASE_TITLE,
-        body: [
+        body: RELEASE_NOTES || [
           '## 🎉 更新内容',
-          '- **消息列表新增完整删除管理**：支持顶部「编辑」模式（单服务红标删除/清空消息 + 顶部「清空全部」）、长按服务快捷「清空消息 / 删除通道」',
-          '- **单服务消息流新增删除能力**：支持长按任意通知卡片直接删除、顶部「管理」模式逐条删除或一键清空本服务消息',
-          '- 延续全新 iOS 扁平化风格 UI 与「瑞通知」品牌图标',
+          '- **新增原生 iOS 风格「监控」页面**：直连 Komari 服务监控，实时展示节点在线状态、CPU / 内存 / 硬盘占用、负载及上下行网速',
+          '- **新增原生 iOS 文件风格「网盘」页面**：直连 OpenList，支持目录浏览、新建文件夹、调用系统播放器播放视频/音频及一键复制直链与 WebDAV 路径',
+          '- **自动同步服务配置**：服务端新增 `/api/app/services` 接口，连接中继服务器后自动下发监控与网盘地址，也可在设置页自定义',
           '',
           `> 直接下载下方 \`${apkName}\` 安装到 Android 手机即可覆盖升级（保留原有配置）。`
         ].join('\n'),

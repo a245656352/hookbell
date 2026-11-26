@@ -9,6 +9,10 @@ import com.hookbell.app.data.ChannelItem
 import com.hookbell.app.data.ChannelLocalPrefs
 import com.hookbell.app.data.CreateChannelRequest
 import com.hookbell.app.data.CreateTemplateRequest
+import com.hookbell.app.data.ExternalServicesClient
+import com.hookbell.app.data.KomariServerStatus
+import com.hookbell.app.data.OpenListFsItem
+import com.hookbell.app.data.OpenListGetData
 import com.hookbell.app.data.ServerConfig
 import com.hookbell.app.data.SettingsStore
 import com.hookbell.app.data.TemplateRule
@@ -58,7 +62,17 @@ data class HookBellUiState(
     val availableUpdate: AppReleaseInfo? = null,
     val showUpdateDialog: Boolean = false,
     val isCheckingUpdate: Boolean = false,
-    val updateDownloadProgress: Float? = null
+    val updateDownloadProgress: Float? = null,
+    // Komari Monitor state
+    val komariServers: List<KomariServerStatus> = emptyList(),
+    val komariLoading: Boolean = false,
+    val komariError: String? = null,
+    // OpenList state
+    val openListPath: String = "/",
+    val openListItems: List<OpenListFsItem> = emptyList(),
+    val openListLoading: Boolean = false,
+    val openListError: String? = null,
+    val selectedOpenListFile: OpenListGetData? = null
 ) {
     val serviceContacts: List<ServiceContact>
         get() = buildServiceContacts(channels, messages, channelPrefs)
@@ -138,6 +152,7 @@ private fun buildServiceContacts(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = SettingsStore(application)
     private val apiClient = ApiClient()
+    private val externalClient = ExternalServicesClient()
 
     private val _uiState = MutableStateFlow(
         HookBellUiState(
@@ -158,6 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 WebhookPushService.start(application)
             }
             refreshAll()
+            syncIntegratedServicesIfNeeded()
             checkForUpdate(silent = true, autoOpenDialog = false)
         }
     }
@@ -604,6 +620,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     WebhookPushService.stop(getApplication())
                 }
                 refreshAll()
+                syncIntegratedServicesIfNeeded()
                 _toastEvent.tryEmit("连接成功，已同步数据")
             } catch (e: Exception) {
                 _toastEvent.tryEmit("连接测试失败: ${e.message}")
@@ -687,6 +704,148 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 _uiState.update { it.copy(updateDownloadProgress = null) }
                 _toastEvent.tryEmit("更新下载失败: ${e.message}")
+            }
+        }
+    }
+
+    // --- Integrated Services (Komari Monitor & OpenList) ---
+
+    fun syncIntegratedServicesIfNeeded(force: Boolean = false) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        if (!force && cfg.komariUrl.isNotBlank() && cfg.openListUrl.isNotBlank()) return
+        viewModelScope.launch {
+            try {
+                val remote = apiClient.getIntegratedServices(cfg) ?: return@launch
+                val cur = _uiState.value.config
+                val merged = cur.copy(
+                    komariUrl = if (force || cur.komariUrl.isBlank()) remote.komariUrl else cur.komariUrl,
+                    openListUrl = if (force || cur.openListUrl.isBlank()) remote.openListUrl else cur.openListUrl,
+                    openListUsername = if (force || cur.openListUsername.isBlank()) remote.openListUsername else cur.openListUsername,
+                    openListPassword = if (force || cur.openListPassword.isBlank()) remote.openListPassword else cur.openListPassword
+                )
+                if (merged != cur) {
+                    settingsStore.saveConfig(merged)
+                    _uiState.update { it.copy(config = merged) }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun saveExternalServices(
+        komariUrl: String,
+        openListUrl: String,
+        openListUsername: String,
+        openListPassword: String
+    ) {
+        val updated = _uiState.value.config.copy(
+            komariUrl = komariUrl.trim(),
+            openListUrl = openListUrl.trim(),
+            openListUsername = openListUsername.trim(),
+            openListPassword = openListPassword
+        )
+        settingsStore.saveConfig(updated)
+        _uiState.update {
+            it.copy(
+                config = updated,
+                openListPath = "/",
+                openListItems = emptyList(),
+                openListError = null,
+                komariError = null
+            )
+        }
+        _toastEvent.tryEmit("扩展服务配置已保存")
+    }
+
+    fun refreshKomari(silent: Boolean = false) {
+        val url = _uiState.value.config.komariUrl.trim()
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            if (!silent) _uiState.update { it.copy(komariLoading = true, komariError = null) }
+            try {
+                val list = externalClient.fetchKomariServers(url)
+                _uiState.update { it.copy(komariServers = list, komariLoading = false, komariError = null) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        komariLoading = false,
+                        komariError = if (it.komariServers.isEmpty() || !silent) e.message else it.komariError
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadOpenListDir(path: String = _uiState.value.openListPath, refresh: Boolean = false) {
+        val cfg = _uiState.value.config
+        if (cfg.openListUrl.isBlank()) return
+        val normalized = path.ifBlank { "/" }
+        viewModelScope.launch {
+            _uiState.update { it.copy(openListPath = normalized, openListLoading = true, openListError = null) }
+            try {
+                val items = externalClient.listOpenListDir(
+                    baseUrl = cfg.openListUrl,
+                    username = cfg.openListUsername,
+                    password = cfg.openListPassword,
+                    path = normalized,
+                    refresh = refresh
+                )
+                _uiState.update { it.copy(openListItems = items, openListLoading = false, openListError = null) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(openListLoading = false, openListError = e.message ?: "读取失败") }
+            }
+        }
+    }
+
+    fun navigateOpenListUp() {
+        val cur = _uiState.value.openListPath.trimEnd('/')
+        if (cur.isBlank() || cur == "/") return
+        val parent = cur.substringBeforeLast('/', "").ifBlank { "/" }
+        loadOpenListDir(parent, refresh = false)
+    }
+
+    fun openOpenListFile(item: OpenListFsItem) {
+        val cfg = _uiState.value.config
+        if (cfg.openListUrl.isBlank()) return
+        val cur = _uiState.value.openListPath
+        val fullPath = if (cur == "/") "/${item.name}" else "$cur/${item.name}"
+        viewModelScope.launch {
+            try {
+                val detail = externalClient.getOpenListFile(
+                    baseUrl = cfg.openListUrl,
+                    username = cfg.openListUsername,
+                    password = cfg.openListPassword,
+                    path = fullPath
+                )
+                _uiState.update { it.copy(selectedOpenListFile = detail) }
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("获取文件信息失败: ${e.message}")
+            }
+        }
+    }
+
+    fun dismissOpenListFile() {
+        _uiState.update { it.copy(selectedOpenListFile = null) }
+    }
+
+    fun createOpenListFolder(name: String) {
+        val cfg = _uiState.value.config
+        if (cfg.openListUrl.isBlank() || name.isBlank()) return
+        val cur = _uiState.value.openListPath
+        val fullPath = if (cur == "/") "/$name" else "$cur/$name"
+        viewModelScope.launch {
+            try {
+                externalClient.createOpenListFolder(
+                    baseUrl = cfg.openListUrl,
+                    username = cfg.openListUsername,
+                    password = cfg.openListPassword,
+                    fullPath = fullPath
+                )
+                _toastEvent.tryEmit("已新建文件夹: $name")
+                loadOpenListDir(cur, refresh = true)
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("新建失败: ${e.message}")
             }
         }
     }

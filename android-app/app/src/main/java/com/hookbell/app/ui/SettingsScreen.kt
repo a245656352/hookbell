@@ -51,6 +51,8 @@ import com.hookbell.app.ui.theme.IosRedLight
 fun SettingsScreen(
     uiState: HookBellUiState,
     onSaveAndConnect: (serverUrl: String, apiToken: String, deviceName: String, bgEnabled: Boolean) -> Unit,
+    onSaveExternalServices: (komariUrl: String, openListUrl: String, openListUser: String, openListPass: String) -> Unit,
+    onSyncExternalServices: () -> Unit,
     onToggleBackground: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit
 ) {
@@ -59,6 +61,10 @@ fun SettingsScreen(
     var serverUrl by remember(uiState.config.serverUrl) { mutableStateOf(uiState.config.serverUrl) }
     var apiToken by remember(uiState.config.apiToken) { mutableStateOf(uiState.config.apiToken) }
     var deviceName by remember(uiState.config.deviceName) { mutableStateOf(uiState.config.deviceName) }
+    var komariUrl by remember(uiState.config.komariUrl) { mutableStateOf(uiState.config.komariUrl) }
+    var openListUrl by remember(uiState.config.openListUrl) { mutableStateOf(uiState.config.openListUrl) }
+    var openListUser by remember(uiState.config.openListUsername) { mutableStateOf(uiState.config.openListUsername) }
+    var openListPass by remember(uiState.config.openListPassword) { mutableStateOf(uiState.config.openListPassword) }
 
     val statusColor = when (uiState.connectionState) {
         ConnectionState.CONNECTED -> ios.green
@@ -145,6 +151,65 @@ fun SettingsScreen(
                         deviceName,
                         uiState.config.backgroundServiceEnabled
                     )
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Section 2.5: Integrated Komari Monitor & OpenList
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IosSectionHeader("服务监控与 OpenList")
+                if (uiState.config.isConfigured) {
+                    Text(
+                        text = "从服务器同步",
+                        color = ios.blue,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clickable(onClick = onSyncExternalServices)
+                    )
+                }
+            }
+            IosGroupedCard {
+                IosLabeledInputRow(
+                    label = "监控地址",
+                    value = komariUrl,
+                    onValueChange = { komariUrl = it },
+                    placeholder = "https://...:8444"
+                )
+                IosHairlineDivider(startPadding = 16.dp)
+                IosLabeledInputRow(
+                    label = "网盘地址",
+                    value = openListUrl,
+                    onValueChange = { openListUrl = it },
+                    placeholder = "http://...:5244"
+                )
+                IosHairlineDivider(startPadding = 16.dp)
+                IosLabeledInputRow(
+                    label = "网盘账号",
+                    value = openListUser,
+                    onValueChange = { openListUser = it },
+                    placeholder = "admin"
+                )
+                IosHairlineDivider(startPadding = 16.dp)
+                IosLabeledInputRow(
+                    label = "网盘密码",
+                    value = openListPass,
+                    onValueChange = { openListPass = it },
+                    placeholder = "OpenList 密码"
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            IosSecondaryButton(
+                text = "保存监控与网盘配置",
+                onClick = {
+                    onSaveExternalServices(komariUrl, openListUrl, openListUser, openListPass)
                 },
                 modifier = Modifier.fillMaxWidth()
             )

@@ -24,10 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -39,7 +43,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import com.hookbell.app.service.AppUpdater
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hookbell.app.service.AppUpdater
 import com.hookbell.app.service.ConnectionState
 import com.hookbell.app.ui.theme.IosColors
 
@@ -64,12 +68,13 @@ import com.hookbell.app.ui.theme.IosColors
 fun HookBellScreen(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val ios = IosColors
-    // 0: 瑞通知 (消息列表), 1: 服务 (通道与模板), 2: 设置
-    var selectedTab by rememberSaveable { mutableIntStateOf(if (uiState.config.isConfigured) 0 else 2) }
+    // 0: 消息, 1: 监控 (Komari), 2: 网盘 (OpenList), 3: 服务 (通道与模板), 4: 设置
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (uiState.config.isConfigured) 0 else 4) }
     var servicesSubTab by rememberSaveable { mutableIntStateOf(0) } // 0: 通道, 1: 模板
     var isEditingContacts by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var showCreateTemplateDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -78,7 +83,7 @@ fun HookBellScreen(viewModel: MainViewModel) {
         }
     }
 
-    // Full-screen single-service detail stream
+    // Full-screen single-service SMS stream
     val activeChannelId = uiState.activeChannelId
     if (activeChannelId != null) {
         BackHandler { viewModel.closeChannelChat() }
@@ -144,7 +149,6 @@ fun HookBellScreen(viewModel: MainViewModel) {
                     .background(ios.groupedBackground)
                     .statusBarsPadding()
             ) {
-                // iOS top utility bar (right-aligned text/icon actions)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -153,7 +157,6 @@ fun HookBellScreen(viewModel: MainViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Subtle live status indicator pill
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -180,56 +183,86 @@ fun HookBellScreen(viewModel: MainViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (selectedTab == 0 && uiState.config.isConfigured) {
-                            if (uiState.serviceContacts.isNotEmpty()) {
-                                Text(
-                                    text = if (isEditingContacts) "完成" else "编辑",
-                                    color = ios.blue,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (isEditingContacts) FontWeight.SemiBold else FontWeight.Medium,
-                                    modifier = Modifier.clickable { isEditingContacts = !isEditingContacts }
-                                )
+                        when (selectedTab) {
+                            0 -> if (uiState.config.isConfigured) {
+                                if (uiState.serviceContacts.isNotEmpty()) {
+                                    Text(
+                                        text = if (isEditingContacts) "完成" else "编辑",
+                                        color = ios.blue,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (isEditingContacts) FontWeight.SemiBold else FontWeight.Medium,
+                                        modifier = Modifier.clickable { isEditingContacts = !isEditingContacts }
+                                    )
+                                }
+                                if (!isEditingContacts && uiState.unreadCount > 0) {
+                                    Text(
+                                        text = "全部已读",
+                                        color = ios.blue,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.clickable { viewModel.markAllRead() }
+                                    )
+                                }
+                                if (!isEditingContacts) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "刷新",
+                                        tint = ios.blue,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clickable { viewModel.refreshAll() }
+                                    )
+                                }
                             }
-                            if (!isEditingContacts && uiState.unreadCount > 0) {
-                                Text(
-                                    text = "全部已读",
-                                    color = ios.blue,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.clickable { viewModel.markAllRead() }
-                                )
-                            }
-                            if (!isEditingContacts) {
+                            1 -> if (uiState.config.komariUrl.isNotBlank()) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
-                                    contentDescription = "刷新",
+                                    contentDescription = "刷新监控",
                                     tint = ios.blue,
                                     modifier = Modifier
                                         .size(22.dp)
-                                        .clickable { viewModel.refreshAll() }
+                                        .clickable { viewModel.refreshKomari(silent = false) }
                                 )
                             }
-                        } else if (selectedTab == 1 && uiState.config.isConfigured) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable {
-                                    if (servicesSubTab == 0) showCreateChannelDialog = true
-                                    else showCreateTemplateDialog = true
+                            2 -> if (uiState.config.openListUrl.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable { showCreateFolderDialog = true }
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "新建文件夹", tint = ios.blue, modifier = Modifier.size(21.dp))
+                                    Text("新建", color = ios.blue, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 }
-                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "新建",
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "强刷目录",
                                     tint = ios.blue,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clickable { viewModel.loadOpenListDir(uiState.openListPath, refresh = true) }
                                 )
-                                Spacer(Modifier.width(2.dp))
-                                Text(
-                                    text = if (servicesSubTab == 0) "新建通道" else "新建模板",
-                                    color = ios.blue,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            }
+                            3 -> if (uiState.config.isConfigured) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable {
+                                        if (servicesSubTab == 0) showCreateChannelDialog = true
+                                        else showCreateTemplateDialog = true
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "新建",
+                                        tint = ios.blue,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(
+                                        text = if (servicesSubTab == 0) "新建通道" else "新建模板",
+                                        color = ios.blue,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }
@@ -239,7 +272,9 @@ fun HookBellScreen(viewModel: MainViewModel) {
                 Text(
                     text = when (selectedTab) {
                         0 -> "瑞通知"
-                        1 -> "服务"
+                        1 -> "服务监控"
+                        2 -> "OpenList"
+                        3 -> "Webhook"
                         else -> "设置"
                     },
                     fontSize = 30.sp,
@@ -255,7 +290,10 @@ fun HookBellScreen(viewModel: MainViewModel) {
                 selectedTab = selectedTab,
                 unreadCount = uiState.unreadCount,
                 hasUpdate = uiState.availableUpdate != null,
-                onSelect = { selectedTab = it }
+                onSelect = {
+                    if (it != 0) isEditingContacts = false
+                    selectedTab = it
+                }
             )
         }
     ) { innerPadding ->
@@ -283,10 +321,26 @@ fun HookBellScreen(viewModel: MainViewModel) {
                         viewModel.clearAllMessages()
                         isEditingContacts = false
                     },
-                    onGoSettings = { selectedTab = 2 },
-                    onGoServices = { selectedTab = 1 }
+                    onGoSettings = { selectedTab = 4 },
+                    onGoServices = { selectedTab = 3 }
                 )
-                1 -> Column(modifier = Modifier.fillMaxSize()) {
+                1 -> MonitorScreen(
+                    uiState = uiState,
+                    onRefresh = { silent -> viewModel.refreshKomari(silent) },
+                    onGoSettings = { selectedTab = 4 }
+                )
+                2 -> OpenListScreen(
+                    uiState = uiState,
+                    showCreateFolderDialog = showCreateFolderDialog,
+                    onDismissCreateFolder = { showCreateFolderDialog = false },
+                    onLoadPath = { path, refresh -> viewModel.loadOpenListDir(path, refresh) },
+                    onNavigateUp = { viewModel.navigateOpenListUp() },
+                    onSelectFile = { viewModel.openOpenListFile(it) },
+                    onDismissFileDialog = { viewModel.dismissOpenListFile() },
+                    onCreateFolder = { viewModel.createOpenListFolder(it) },
+                    onGoSettings = { selectedTab = 4 }
+                )
+                3 -> Column(modifier = Modifier.fillMaxSize()) {
                     IosSegmentedControl(
                         items = listOf(
                             "Webhook 通道 (${uiState.channels.size})",
@@ -324,6 +378,10 @@ fun HookBellScreen(viewModel: MainViewModel) {
                     onSaveAndConnect = { url, tk, dev, bg ->
                         viewModel.saveAndConnect(url, tk, dev, bg)
                     },
+                    onSaveExternalServices = { komari, olUrl, olUser, olPass ->
+                        viewModel.saveExternalServices(komari, olUrl, olUser, olPass)
+                    },
+                    onSyncExternalServices = { viewModel.syncIntegratedServicesIfNeeded(force = true) },
                     onToggleBackground = { viewModel.toggleBackgroundService(it) },
                     onCheckUpdate = { viewModel.openUpdateDialog() }
                 )
@@ -435,21 +493,39 @@ private fun IosBottomTabBar(
                 modifier = Modifier.weight(1f)
             )
             IosTabItem(
-                label = "服务",
+                label = "监控",
                 selected = selectedTab == 1,
-                selectedIcon = Icons.Filled.GridView,
-                unselectedIcon = Icons.Outlined.GridView,
+                selectedIcon = Icons.Filled.Dns,
+                unselectedIcon = Icons.Outlined.Dns,
                 badgeCount = 0,
                 onClick = { onSelect(1) },
                 modifier = Modifier.weight(1f)
             )
             IosTabItem(
-                label = "设置",
+                label = "网盘",
                 selected = selectedTab == 2,
+                selectedIcon = Icons.Filled.Cloud,
+                unselectedIcon = Icons.Outlined.Cloud,
+                badgeCount = 0,
+                onClick = { onSelect(2) },
+                modifier = Modifier.weight(1f)
+            )
+            IosTabItem(
+                label = "服务",
+                selected = selectedTab == 3,
+                selectedIcon = Icons.Filled.GridView,
+                unselectedIcon = Icons.Outlined.GridView,
+                badgeCount = 0,
+                onClick = { onSelect(3) },
+                modifier = Modifier.weight(1f)
+            )
+            IosTabItem(
+                label = "设置",
+                selected = selectedTab == 4,
                 selectedIcon = Icons.Filled.Settings,
                 unselectedIcon = Icons.Outlined.Settings,
                 badgeCount = if (hasUpdate) 1 else 0,
-                onClick = { onSelect(2) },
+                onClick = { onSelect(4) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -484,7 +560,7 @@ private fun IosTabItem(
                 imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = label,
                 tint = tint,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(23.dp)
             )
             if (badgeCount > 0) {
                 Box(
@@ -508,7 +584,7 @@ private fun IosTabItem(
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = tint
         )

@@ -314,6 +314,28 @@ export function createRequestHandler({ config, db, wsHub }) {
         });
       }
 
+      // GET /api/app/services — optional private server-side config for Komari & OpenList integration
+      if (method === 'GET' && pathname === '/api/app/services') {
+        const svcPath = path.join(config.dataDir, 'services.json');
+        let svc = {};
+        if (fs.existsSync(svcPath)) {
+          try {
+            svc = JSON.parse(fs.readFileSync(svcPath, 'utf8')) || {};
+          } catch {
+            svc = {};
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          data: {
+            komari_url: String(svc.komari_url || ''),
+            openlist_url: String(svc.openlist_url || ''),
+            openlist_username: String(svc.openlist_username || ''),
+            openlist_password: String(svc.openlist_password || '')
+          }
+        });
+      }
+
       // POST /api/app/notify — push real-time OTA update signal (+ optional webhook notice for older clients)
       if (method === 'POST' && pathname === '/api/app/notify') {
         const release = loadLatestRelease(baseUrl);
