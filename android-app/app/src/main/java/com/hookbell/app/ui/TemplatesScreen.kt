@@ -45,6 +45,7 @@ fun TemplatesScreen(
     onDeleteTemplate: (String) -> Unit
 ) {
     val ios = IosColors
+    var confirmDeleteTpl by remember { mutableStateOf<com.hookbell.app.data.TemplateRule?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -93,7 +94,7 @@ fun TemplatesScreen(
                                 color = ios.red,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable { onDeleteTemplate(tpl.id) }
+                                modifier = Modifier.clickable { confirmDeleteTpl = tpl }
                             )
                         }
                     }
@@ -207,6 +208,40 @@ fun TemplatesScreen(
             },
             dismissButton = {
                 TextButton(onClick = onDismissCreateDialog) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
+
+    confirmDeleteTpl?.let { tpl ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteTpl = null },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("删除模板「${tpl.name}」？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    "删除后不可恢复，已绑定该模板的通道将自动回退为默认解析规则。",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = ios.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteTemplate(tpl.id)
+                        confirmDeleteTpl = null
+                    }
+                ) {
+                    Text("确认删除", color = ios.red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteTpl = null }) {
                     Text("取消", color = ios.secondaryLabel)
                 }
             }

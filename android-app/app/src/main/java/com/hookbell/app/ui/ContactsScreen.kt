@@ -411,8 +411,8 @@ fun ContactsScreen(
                     if (c.channel != null) {
                         TextButton(
                             onClick = {
-                                onDeleteChannel(c.channelId)
                                 confirmClearContact = null
+                                confirmDeleteChannelContact = c
                             }
                         ) {
                             Text("删除通道", color = ios.red)

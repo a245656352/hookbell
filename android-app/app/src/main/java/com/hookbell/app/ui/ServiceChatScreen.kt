@@ -310,7 +310,7 @@ fun ServiceChatScreen(
                             isEditing = isEditingMessages,
                             onClick = { onSelectMessage(msg) },
                             onLongClick = { confirmDeleteMsg = msg },
-                            onDeleteClick = { onDeleteMessage(msg.id) },
+                            onDeleteClick = { confirmDeleteMsg = msg },
                             onCopyCode = { copyToClipboard(context, it, "已复制: $it") },
                             onOpenUrl = { openExternalUrl(context, it) }
                         )
@@ -488,7 +488,10 @@ fun ServiceChatScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { onDeleteMessage(msg.id) }) {
+                TextButton(onClick = {
+                    onSelectMessage(null)
+                    confirmDeleteMsg = msg
+                }) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = ios.red)
                     Spacer(Modifier.width(4.dp))
                     Text("删除", color = ios.red)

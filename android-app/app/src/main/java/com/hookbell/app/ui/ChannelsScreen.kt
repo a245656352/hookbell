@@ -54,6 +54,8 @@ fun ChannelsScreen(
 ) {
     val ios = IosColors
     val context = LocalContext.current
+    var confirmRotateChannel by remember { mutableStateOf<com.hookbell.app.data.ChannelItem?>(null) }
+    var confirmDeleteChannel by remember { mutableStateOf<com.hookbell.app.data.ChannelItem?>(null) }
 
     if (uiState.channels.isEmpty()) {
         Box(
@@ -183,14 +185,14 @@ fun ChannelsScreen(
                         IosCardActionCell(
                             text = "重置",
                             color = ios.orange,
-                            onClick = { onRotateKey(ch.id) },
+                            onClick = { confirmRotateChannel = ch },
                             modifier = Modifier.weight(0.75f)
                         )
                         IosVerticalHairline()
                         IosCardActionCell(
                             text = "删除",
                             color = ios.red,
-                            onClick = { onDeleteChannel(ch.id) },
+                            onClick = { confirmDeleteChannel = ch },
                             modifier = Modifier.weight(0.75f)
                         )
                     }
@@ -289,6 +291,76 @@ fun ChannelsScreen(
             },
             dismissButton = {
                 TextButton(onClick = onDismissCreateDialog) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
+
+    // Confirm rotate channel key
+    confirmRotateChannel?.let { ch ->
+        AlertDialog(
+            onDismissRequest = { confirmRotateChannel = null },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("重置「${ch.name}」的密钥？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    "重置后会生成新的 Webhook 地址，旧的推送地址将立即失效，已接入的服务需要同步更新。",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = ios.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRotateKey(ch.id)
+                        confirmRotateChannel = null
+                    }
+                ) {
+                    Text("确认重置", color = ios.orange, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRotateChannel = null }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
+
+    // Confirm delete channel
+    confirmDeleteChannel?.let { ch ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteChannel = null },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("删除通道「${ch.name}」？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ios.label)
+            },
+            text = {
+                Text(
+                    "删除后该通道的 Webhook 地址将立即失效，且无法恢复。",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = ios.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteChannel(ch.id)
+                        confirmDeleteChannel = null
+                    }
+                ) {
+                    Text("确认删除", color = ios.red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteChannel = null }) {
                     Text("取消", color = ios.secondaryLabel)
                 }
             }
