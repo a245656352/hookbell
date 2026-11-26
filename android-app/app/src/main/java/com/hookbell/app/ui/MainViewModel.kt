@@ -1,0 +1,555 @@
+package com.hookbell.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.hookbell.app.data.ApiClient
+import com.hookbell.app.data.ChannelItem
+import com.hookbell.app.data.ChannelLocalPrefs
+import com.hookbell.app.data.CreateChannelRequest
+import com.hookbell.app.data.CreateTemplateRequest
+import com.hookbell.app.data.ServerConfig
+import com.hookbell.app.data.SettingsStore
+import com.hookbell.app.data.TemplateRule
+import com.hookbell.app.data.WebhookMessage
+import com.hookbell.app.service.ConnectionState
+import com.hookbell.app.service.PushBus
+import com.hookbell.app.service.WebhookPushService
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ServiceContact(
+    val channelId: String,
+    val name: String,
+    val channel: ChannelItem?,
+    val latestMessage: WebhookMessage?,
+    val unreadCount: Int,
+    val highestPriority: String,
+    val lastActivityAt: Long,
+    val pinned: Boolean,
+    val muted: Boolean,
+    val customEmoji: String
+)
+
+data class HookBellUiState(
+    val config: ServerConfig = ServerConfig(),
+    val messages: List<WebhookMessage> = emptyList(),
+    val channels: List<ChannelItem> = emptyList(),
+    val templates: List<TemplateRule> = emptyList(),
+    val channelPrefs: Map<String, ChannelLocalPrefs> = emptyMap(),
+    val unreadCount: Int = 0,
+    val activeChannelId: String? = null,
+    val activeChannelMessages: List<WebhookMessage> = emptyList(),
+    val selectedMessage: WebhookMessage? = null,
+    val contactFilter: String = "all", // "all" | "unread" | "urgent"
+    val searchQuery: String = "",
+    val isLoading: Boolean = false,
+    val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
+    val statusDetail: String = "未连接"
+) {
+    val serviceContacts: List<ServiceContact>
+        get() = buildServiceContacts(channels, messages, channelPrefs)
+}
+
+private fun priorityRank(p: String): Int = when (p.lowercase()) {
+    "urgent" -> 4
+    "high" -> 3
+    "normal" -> 2
+    "low" -> 1
+    else -> 2
+}
+
+private fun msgChannelKey(msg: WebhookMessage): String {
+    return msg.channelId?.takeIf { it.isNotBlank() }
+        ?: "_name_${msg.channelName.ifBlank { "default" }}"
+}
+
+private fun buildServiceContacts(
+    channels: List<ChannelItem>,
+    messages: List<WebhookMessage>,
+    prefsMap: Map<String, ChannelLocalPrefs>
+): List<ServiceContact> {
+    val grouped = messages.groupBy { msgChannelKey(it) }
+    val seenIds = mutableSetOf<String>()
+    val result = mutableListOf<ServiceContact>()
+
+    fun makeContact(
+        channelId: String,
+        name: String,
+        channel: ChannelItem?,
+        msgs: List<WebhookMessage>
+    ): ServiceContact {
+        val sortedMsgs = msgs.sortedByDescending { it.createdAt }
+        val latest = sortedMsgs.firstOrNull()
+        val unreadMsgs = sortedMsgs.filter { !it.isRead }
+        val highestPriority = when {
+            unreadMsgs.isNotEmpty() -> unreadMsgs.maxByOrNull { priorityRank(it.priority) }?.priority ?: "normal"
+            latest != null -> latest.priority
+            else -> channel?.defaultPriority ?: "normal"
+        }
+        val prefs = prefsMap[channelId] ?: ChannelLocalPrefs()
+        return ServiceContact(
+            channelId = channelId,
+            name = name.ifBlank { "未命名服务" },
+            channel = channel,
+            latestMessage = latest,
+            unreadCount = unreadMsgs.size,
+            highestPriority = highestPriority,
+            lastActivityAt = latest?.createdAt ?: channel?.createdAt ?: 0L,
+            pinned = prefs.pinned,
+            muted = prefs.muted,
+            customEmoji = prefs.customEmoji
+        )
+    }
+
+    for (ch in channels) {
+        seenIds.add(ch.id)
+        val msgs = grouped[ch.id].orEmpty()
+        result.add(makeContact(ch.id, ch.name, ch, msgs))
+    }
+
+    for ((cid, msgs) in grouped) {
+        if (cid !in seenIds) {
+            val fallbackName = msgs.firstOrNull()?.channelName?.ifBlank { "历史服务" } ?: "历史服务"
+            result.add(makeContact(cid, fallbackName, null, msgs))
+        }
+    }
+
+    return result.sortedWith(
+        compareByDescending<ServiceContact> { it.pinned }
+            .thenByDescending { it.lastActivityAt }
+            .thenBy { it.name }
+    )
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val settingsStore = SettingsStore(application)
+    private val apiClient = ApiClient()
+
+    private val _uiState = MutableStateFlow(
+        HookBellUiState(
+            config = settingsStore.loadConfig(),
+            channelPrefs = settingsStore.loadChannelPrefs()
+        )
+    )
+    val uiState: StateFlow<HookBellUiState> = _uiState.asStateFlow()
+
+    private val _toastEvent = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val toastEvent: SharedFlow<String> = _toastEvent.asSharedFlow()
+
+    init {
+        observePushBus()
+        val cfg = settingsStore.loadConfig()
+        if (cfg.isConfigured) {
+            if (cfg.backgroundServiceEnabled) {
+                WebhookPushService.start(application)
+            }
+            refreshAll()
+        }
+    }
+
+    private fun observePushBus() {
+        viewModelScope.launch {
+            PushBus.connectionState.collect { state ->
+                _uiState.update { it.copy(connectionState = state) }
+            }
+        }
+        viewModelScope.launch {
+            PushBus.statusDetail.collect { detail ->
+                _uiState.update { it.copy(statusDetail = detail) }
+            }
+        }
+        viewModelScope.launch {
+            PushBus.incomingMessages.collect { incoming ->
+                val activeId = _uiState.value.activeChannelId
+                val incomingCid = msgChannelKey(incoming)
+                val isViewingThisChat = activeId != null && activeId == incomingCid
+                val finalMsg = if (isViewingThisChat) incoming.copy(isRead = true) else incoming
+
+                _uiState.update { current ->
+                    val updatedAll = if (current.messages.any { it.id == finalMsg.id }) {
+                        current.messages
+                    } else {
+                        listOf(finalMsg) + current.messages
+                    }
+                    val updatedActive = if (isViewingThisChat) {
+                        if (current.activeChannelMessages.any { it.id == finalMsg.id }) {
+                            current.activeChannelMessages
+                        } else {
+                            (current.activeChannelMessages + finalMsg).sortedBy { it.createdAt }
+                        }
+                    } else {
+                        current.activeChannelMessages
+                    }
+                    current.copy(
+                        messages = updatedAll,
+                        activeChannelMessages = updatedActive,
+                        unreadCount = updatedAll.count { !it.isRead }
+                    )
+                }
+
+                if (isViewingThisChat) {
+                    val cfg = _uiState.value.config
+                    if (cfg.isConfigured) {
+                        viewModelScope.launch {
+                            try {
+                                apiClient.markMessageRead(cfg, incoming.id)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshAll() {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                val msgRes = apiClient.listMessages(config = cfg, limit = 200)
+                val chRes = apiClient.listChannels(cfg)
+                val tplRes = apiClient.listTemplates(cfg)
+                msgRes.items.firstOrNull()?.let { settingsStore.updateLastSyncedMessageId(it.id) }
+
+                val activeId = _uiState.value.activeChannelId
+                val activeMsgs = if (activeId != null) {
+                    msgRes.items.filter { msgChannelKey(it) == activeId }.sortedBy { it.createdAt }
+                } else {
+                    emptyList()
+                }
+
+                _uiState.update {
+                    it.copy(
+                        messages = msgRes.items,
+                        unreadCount = msgRes.items.count { m -> !m.isRead },
+                        channels = chRes.items,
+                        templates = tplRes.items,
+                        activeChannelMessages = activeMsgs,
+                        isLoading = false
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false) }
+                _toastEvent.tryEmit("同步失败: ${e.message}")
+            }
+        }
+    }
+
+    fun updateContactFilter(filter: String) {
+        _uiState.update { it.copy(contactFilter = filter) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun openChannelChat(channelId: String) {
+        val current = _uiState.value
+        val localMsgs = current.messages
+            .filter { msgChannelKey(it) == channelId }
+            .sortedBy { it.createdAt }
+        val unreadToMark = localMsgs.filter { !it.isRead }
+
+        // Optimistically mark all unread messages of this service as read
+        val markedIds = unreadToMark.map { it.id }.toSet()
+        val updatedAll = current.messages.map {
+            if (it.id in markedIds) it.copy(isRead = true) else it
+        }
+        val updatedLocal = localMsgs.map {
+            if (it.id in markedIds) it.copy(isRead = true) else it
+        }
+
+        _uiState.update {
+            it.copy(
+                activeChannelId = channelId,
+                messages = updatedAll,
+                activeChannelMessages = updatedLocal,
+                unreadCount = updatedAll.count { m -> !m.isRead }
+            )
+        }
+
+        val cfg = current.config
+        if (!cfg.isConfigured) return
+
+        // Persist read state & fetch full history for this channel
+        viewModelScope.launch {
+            for (m in unreadToMark) {
+                try {
+                    apiClient.markMessageRead(cfg, m.id)
+                } catch (_: Exception) {
+                }
+            }
+            if (!channelId.startsWith("_name_")) {
+                try {
+                    val res = apiClient.listMessages(cfg, channelId = channelId, limit = 100)
+                    val fetchedUnread = res.items.filter { !it.isRead }
+                    for (m in fetchedUnread) {
+                        try {
+                            apiClient.markMessageRead(cfg, m.id)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    val normalized = res.items.map { it.copy(isRead = true) }.sortedBy { it.createdAt }
+                    _uiState.update { state ->
+                        if (state.activeChannelId != channelId) state
+                        else state.copy(activeChannelMessages = normalized)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun closeChannelChat() {
+        _uiState.update { it.copy(activeChannelId = null, selectedMessage = null) }
+    }
+
+    fun toggleChannelPinned(channelId: String) {
+        updateLocalPrefs(channelId) { it.copy(pinned = !it.pinned) }
+        val isPinned = _uiState.value.channelPrefs[channelId]?.pinned == true
+        _toastEvent.tryEmit(if (isPinned) "已置顶该服务" else "已取消置顶")
+    }
+
+    fun toggleChannelMuted(channelId: String) {
+        updateLocalPrefs(channelId) { it.copy(muted = !it.muted) }
+        val isMuted = _uiState.value.channelPrefs[channelId]?.muted == true
+        _toastEvent.tryEmit(if (isMuted) "已设为消息免打扰" else "已恢复提醒通知")
+    }
+
+    fun setChannelEmoji(channelId: String, emoji: String) {
+        updateLocalPrefs(channelId) { it.copy(customEmoji = emoji) }
+        _toastEvent.tryEmit("已更新服务头像")
+    }
+
+    private fun updateLocalPrefs(channelId: String, transform: (ChannelLocalPrefs) -> ChannelLocalPrefs) {
+        val currentMap = _uiState.value.channelPrefs.toMutableMap()
+        val prev = currentMap[channelId] ?: ChannelLocalPrefs()
+        currentMap[channelId] = transform(prev)
+        settingsStore.saveChannelPrefs(currentMap)
+        _uiState.update { it.copy(channelPrefs = currentMap) }
+    }
+
+    fun selectMessage(msg: WebhookMessage?) {
+        _uiState.update { it.copy(selectedMessage = msg) }
+        if (msg != null && !msg.isRead) {
+            markRead(msg.id)
+        }
+    }
+
+    fun openMessageById(id: Long) {
+        val found = _uiState.value.messages.firstOrNull { it.id == id }
+        if (found != null) {
+            openChannelChat(msgChannelKey(found))
+        } else {
+            refreshAll()
+        }
+    }
+
+    private fun markRead(id: Long) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.markMessageRead(cfg, id)
+                _uiState.update { state ->
+                    val updated = state.messages.map {
+                        if (it.id == id) it.copy(isRead = true) else it
+                    }
+                    state.copy(
+                        messages = updated,
+                        unreadCount = updated.count { !it.isRead },
+                        selectedMessage = state.selectedMessage?.let {
+                            if (it.id == id) it.copy(isRead = true) else it
+                        }
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun markAllRead() {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.markAllRead(cfg)
+                _uiState.update { state ->
+                    state.copy(
+                        messages = state.messages.map { it.copy(isRead = true) },
+                        activeChannelMessages = state.activeChannelMessages.map { it.copy(isRead = true) },
+                        unreadCount = 0
+                    )
+                }
+                _toastEvent.tryEmit("已全部标记为已读")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("操作失败: ${e.message}")
+            }
+        }
+    }
+
+    fun deleteMessage(id: Long) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.deleteMessage(cfg, id)
+                _uiState.update { state ->
+                    val updatedAll = state.messages.filterNot { it.id == id }
+                    val updatedActive = state.activeChannelMessages.filterNot { it.id == id }
+                    state.copy(
+                        messages = updatedAll,
+                        activeChannelMessages = updatedActive,
+                        unreadCount = updatedAll.count { !it.isRead },
+                        selectedMessage = if (state.selectedMessage?.id == id) null else state.selectedMessage
+                    )
+                }
+                _toastEvent.tryEmit("消息已删除")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("删除失败: ${e.message}")
+            }
+        }
+    }
+
+    fun createChannel(name: String, priority: String, templateId: String?, secret: String) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.createChannel(
+                    cfg,
+                    CreateChannelRequest(
+                        name = name.trim(),
+                        defaultPriority = priority,
+                        templateId = templateId,
+                        secret = secret.trim()
+                    )
+                )
+                refreshAll()
+                _toastEvent.tryEmit("服务通道已创建")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("创建通道失败: ${e.message}")
+            }
+        }
+    }
+
+    fun sendTestWebhook(channelId: String) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.sendTestWebhook(cfg, channelId)
+                _toastEvent.tryEmit("测试通知已发出")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("发送测试失败: ${e.message}")
+            }
+        }
+    }
+
+    fun rotateChannelKey(channelId: String) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.rotateChannelKey(cfg, channelId)
+                refreshAll()
+                _toastEvent.tryEmit("Webhook 密钥已重置")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("重置失败: ${e.message}")
+            }
+        }
+    }
+
+    fun deleteChannel(channelId: String) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.deleteChannel(cfg, channelId)
+                if (_uiState.value.activeChannelId == channelId) {
+                    closeChannelChat()
+                }
+                refreshAll()
+                _toastEvent.tryEmit("通道已删除")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("删除失败: ${e.message}")
+            }
+        }
+    }
+
+    fun createTemplate(req: CreateTemplateRequest) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.createTemplate(cfg, req)
+                refreshAll()
+                _toastEvent.tryEmit("模板已保存")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("保存模板失败: ${e.message}")
+            }
+        }
+    }
+
+    fun deleteTemplate(id: String) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                apiClient.deleteTemplate(cfg, id)
+                refreshAll()
+                _toastEvent.tryEmit("模板已删除")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("删除模板失败: ${e.message}")
+            }
+        }
+    }
+
+    fun saveAndConnect(serverUrl: String, apiToken: String, deviceName: String, bgEnabled: Boolean) {
+        val updated = _uiState.value.config.copy(
+            serverUrl = serverUrl.trim(),
+            apiToken = apiToken.trim(),
+            deviceName = deviceName.trim().ifBlank { "Android" },
+            backgroundServiceEnabled = bgEnabled
+        )
+        settingsStore.saveConfig(updated)
+        _uiState.update { it.copy(config = updated) }
+
+        viewModelScope.launch {
+            try {
+                apiClient.getInfo(updated)
+                if (bgEnabled) {
+                    WebhookPushService.start(getApplication())
+                } else {
+                    WebhookPushService.stop(getApplication())
+                }
+                refreshAll()
+                _toastEvent.tryEmit("连接成功，已同步数据")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("连接测试失败: ${e.message}")
+            }
+        }
+    }
+
+    fun toggleBackgroundService(enabled: Boolean) {
+        val updated = _uiState.value.config.copy(backgroundServiceEnabled = enabled)
+        settingsStore.saveConfig(updated)
+        _uiState.update { it.copy(config = updated) }
+        if (enabled && updated.isConfigured) {
+            WebhookPushService.start(getApplication())
+            _toastEvent.tryEmit("已开启后台实时推送")
+        } else {
+            WebhookPushService.stop(getApplication())
+            _toastEvent.tryEmit("已关闭后台推送服务")
+        }
+    }
+}

@@ -1,0 +1,414 @@
+package com.hookbell.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.hookbell.app.service.ConnectionState
+import com.hookbell.app.ui.theme.IosColors
+
+@Composable
+fun HookBellScreen(viewModel: MainViewModel) {
+    val uiState by viewModel.uiState.collectAsState()
+    val ios = IosColors
+    // 0: 瑞通知 (消息列表), 1: 服务 (通道与模板), 2: 设置
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (uiState.config.isConfigured) 0 else 2) }
+    var servicesSubTab by rememberSaveable { mutableIntStateOf(0) } // 0: 通道, 1: 模板
+    var showCreateChannelDialog by remember { mutableStateOf(false) }
+    var showCreateTemplateDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        viewModel.toastEvent.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Full-screen single-service detail stream
+    val activeChannelId = uiState.activeChannelId
+    if (activeChannelId != null) {
+        BackHandler { viewModel.closeChannelChat() }
+        val activeContact = uiState.serviceContacts.firstOrNull { it.channelId == activeChannelId }
+            ?: ServiceContact(
+                channelId = activeChannelId,
+                name = "服务消息",
+                channel = null,
+                latestMessage = null,
+                unreadCount = 0,
+                highestPriority = "normal",
+                lastActivityAt = 0L,
+                pinned = false,
+                muted = false,
+                customEmoji = ""
+            )
+
+        ServiceChatScreen(
+            contact = activeContact,
+            messages = uiState.activeChannelMessages,
+            selectedMessage = uiState.selectedMessage,
+            onBack = { viewModel.closeChannelChat() },
+            onSelectMessage = { viewModel.selectMessage(it) },
+            onDeleteMessage = { viewModel.deleteMessage(it) },
+            onSendTest = { viewModel.sendTestWebhook(it) },
+            onTogglePin = { viewModel.toggleChannelPinned(it) },
+            onToggleMute = { viewModel.toggleChannelMuted(it) },
+            onChangeEmoji = { cid, em -> viewModel.setChannelEmoji(cid, em) }
+        )
+        return
+    }
+
+    val statusColor = when (uiState.connectionState) {
+        ConnectionState.CONNECTED -> ios.green
+        ConnectionState.CONNECTING -> ios.orange
+        ConnectionState.ERROR -> ios.red
+        ConnectionState.DISCONNECTED -> ios.gray
+    }
+    val statusText = when (uiState.connectionState) {
+        ConnectionState.CONNECTED -> "在线"
+        ConnectionState.CONNECTING -> "连接中"
+        ConnectionState.ERROR -> "重连中"
+        ConnectionState.DISCONNECTED -> "离线"
+    }
+
+    Scaffold(
+        containerColor = ios.groupedBackground,
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = if (ios.isDark) Color(0xFF2C2C2E) else Color(0xFF1C1C1E),
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+        },
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ios.groupedBackground)
+                    .statusBarsPadding()
+            ) {
+                // iOS top utility bar (right-aligned text/icon actions)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Subtle live status indicator pill
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(statusColor.copy(alpha = 0.13f))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = statusText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusColor
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        if (selectedTab == 0 && uiState.config.isConfigured) {
+                            if (uiState.unreadCount > 0) {
+                                Text(
+                                    text = "全部已读",
+                                    color = ios.blue,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable { viewModel.markAllRead() }
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "刷新",
+                                tint = ios.blue,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clickable { viewModel.refreshAll() }
+                            )
+                        } else if (selectedTab == 1 && uiState.config.isConfigured) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable {
+                                    if (servicesSubTab == 0) showCreateChannelDialog = true
+                                    else showCreateTemplateDialog = true
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "新建",
+                                    tint = ios.blue,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Text(
+                                    text = if (servicesSubTab == 0) "新建通道" else "新建模板",
+                                    color = ios.blue,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Authentic iOS Large Title
+                Text(
+                    text = when (selectedTab) {
+                        0 -> "瑞通知"
+                        1 -> "服务"
+                        else -> "设置"
+                    },
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                    color = ios.label,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)
+                )
+            }
+        },
+        bottomBar = {
+            IosBottomTabBar(
+                selectedTab = selectedTab,
+                unreadCount = uiState.unreadCount,
+                onSelect = { selectedTab = it }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .padding(innerPadding)
+                .fillMaxSize()
+        ) {
+            when (selectedTab) {
+                0 -> ContactsScreen(
+                    uiState = uiState,
+                    onSearchChange = { viewModel.updateSearchQuery(it) },
+                    onFilterChange = { viewModel.updateContactFilter(it) },
+                    onOpenContact = { viewModel.openChannelChat(it) },
+                    onTogglePin = { viewModel.toggleChannelPinned(it) },
+                    onToggleMute = { viewModel.toggleChannelMuted(it) },
+                    onChangeEmoji = { cid, em -> viewModel.setChannelEmoji(cid, em) },
+                    onGoSettings = { selectedTab = 2 },
+                    onGoServices = { selectedTab = 1 }
+                )
+                1 -> Column(modifier = Modifier.fillMaxSize()) {
+                    IosSegmentedControl(
+                        items = listOf(
+                            "Webhook 通道 (${uiState.channels.size})",
+                            "解析模板 (${uiState.templates.size})"
+                        ),
+                        selectedIndex = servicesSubTab,
+                        onSelect = { servicesSubTab = it },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (servicesSubTab == 0) {
+                            ChannelsScreen(
+                                uiState = uiState,
+                                showCreateDialog = showCreateChannelDialog,
+                                onDismissCreateDialog = { showCreateChannelDialog = false },
+                                onRequestCreate = { showCreateChannelDialog = true },
+                                onCreateChannel = { n, p, t, s -> viewModel.createChannel(n, p, t, s) },
+                                onSendTest = { viewModel.sendTestWebhook(it) },
+                                onRotateKey = { viewModel.rotateChannelKey(it) },
+                                onDeleteChannel = { viewModel.deleteChannel(it) }
+                            )
+                        } else {
+                            TemplatesScreen(
+                                uiState = uiState,
+                                showCreateDialog = showCreateTemplateDialog,
+                                onDismissCreateDialog = { showCreateTemplateDialog = false },
+                                onCreateTemplate = { viewModel.createTemplate(it) },
+                                onDeleteTemplate = { viewModel.deleteTemplate(it) }
+                            )
+                        }
+                    }
+                }
+                else -> SettingsScreen(
+                    uiState = uiState,
+                    onSaveAndConnect = { url, tk, dev, bg ->
+                        viewModel.saveAndConnect(url, tk, dev, bg)
+                    },
+                    onToggleBackground = { viewModel.toggleBackgroundService(it) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IosBottomTabBar(
+    selectedTab: Int,
+    unreadCount: Int,
+    onSelect: (Int) -> Unit
+) {
+    val ios = IosColors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ios.barBackground)
+            .navigationBarsPadding()
+    ) {
+        IosHairlineDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IosTabItem(
+                label = "消息",
+                selected = selectedTab == 0,
+                selectedIcon = Icons.Filled.ChatBubble,
+                unselectedIcon = Icons.Outlined.ChatBubbleOutline,
+                badgeCount = unreadCount,
+                onClick = { onSelect(0) },
+                modifier = Modifier.weight(1f)
+            )
+            IosTabItem(
+                label = "服务",
+                selected = selectedTab == 1,
+                selectedIcon = Icons.Filled.GridView,
+                unselectedIcon = Icons.Outlined.GridView,
+                badgeCount = 0,
+                onClick = { onSelect(1) },
+                modifier = Modifier.weight(1f)
+            )
+            IosTabItem(
+                label = "设置",
+                selected = selectedTab == 2,
+                selectedIcon = Icons.Filled.Settings,
+                unselectedIcon = Icons.Outlined.Settings,
+                badgeCount = 0,
+                onClick = { onSelect(2) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun IosTabItem(
+    label: String,
+    selected: Boolean,
+    selectedIcon: ImageVector,
+    unselectedIcon: ImageVector,
+    badgeCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ios = IosColors
+    val tint = if (selected) ios.blue else ios.gray
+    Column(
+        modifier = modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Icon(
+                imageVector = if (selected) selectedIcon else unselectedIcon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(24.dp)
+            )
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = 9.dp, y = (-4).dp)
+                        .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
+                        .clip(CircleShape)
+                        .background(ios.red)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (badgeCount > 99) "99+" else "$badgeCount",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = tint
+        )
+    }
+}

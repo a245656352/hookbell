@@ -1,0 +1,15 @@
+services:
+  hookbell:
+    build: ./server
+    container_name: hookbell-server
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PORT=8787
+      # 建议替换为你自己的长随机密钥，或留空由程序首次启动自动生成并保存在 ./data/.admin_token
+      - HOOKBELL_TOKEN=hb_change_me_to_a_strong_secret
+      # 如有公网域名/反向代理，填写外部访问地址（用于生成通道的完整 Webhook URL）
+      # - PUBLIC_BASE_URL=https://hook.yourdomain.com
+    volumes:
+      - ./data:/data

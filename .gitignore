@@ -1,0 +1,24 @@
+# Server data
+data/
+server/data/
+.tools/
+dist/
+LOCAL_NOTES.md
+*.db
+*.db-shm
+*.db-wal
+.admin_token
+
+# Android / Gradle
+android-app/.gradle/
+android-app/.idea/
+android-app/local.properties
+android-app/build/
+android-app/app/build/
+*.iml
+*.keystore
+*.jks
+
+# OS
+.DS_Store
+Thumbs.db
