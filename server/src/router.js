@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { applyWebhookTemplate } from './templateEngine.js';
 import { renderWebUiHtml } from './webUi.js';
 
@@ -132,6 +134,60 @@ export function createRequestHandler({ config, db, wsHub }) {
       return;
     }
 
+    // 2.5 Public App OTA Release Metadata & APK Download
+    const releasesDir = path.join(config.dataDir, 'releases');
+    const loadLatestRelease = (baseUrl) => {
+      const metaPath = path.join(releasesDir, 'latest.json');
+      if (!fs.existsSync(metaPath)) return null;
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const apkName = path.basename(String(meta.apk_name || meta.apkName || ''));
+      if (!apkName || !/^[A-Za-z0-9._-]+\.apk$/.test(apkName)) return null;
+      const apkPath = path.join(releasesDir, apkName);
+      if (!fs.existsSync(apkPath)) return null;
+      const stat = fs.statSync(apkPath);
+      return {
+        version_code: Number(meta.version_code ?? meta.versionCode ?? 0),
+        version_name: String(meta.version_name ?? meta.versionName ?? ''),
+        apk_name: apkName,
+        changelog: String(meta.changelog ?? ''),
+        size: Number(meta.size ?? stat.size),
+        sha256: String(meta.sha256 ?? ''),
+        download_url: `${baseUrl}/downloads/${encodeURIComponent(apkName)}`,
+        published_at: Number(meta.published_at ?? meta.publishedAt ?? stat.mtimeMs)
+      };
+    };
+
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/app/latest') {
+      const baseUrl = getBaseUrl(req, config);
+      const release = loadLatestRelease(baseUrl);
+      if (!release) {
+        return sendJson(res, 404, { ok: false, error: 'No app release published yet' });
+      }
+      return sendJson(res, 200, { ok: true, data: release });
+    }
+
+    const downloadMatch = pathname.match(/^\/downloads\/([A-Za-z0-9._-]+\.apk)$/);
+    if ((method === 'GET' || method === 'HEAD') && downloadMatch) {
+      const apkName = path.basename(downloadMatch[1]);
+      const apkPath = path.join(releasesDir, apkName);
+      if (!fs.existsSync(apkPath)) {
+        return sendJson(res, 404, { ok: false, error: 'APK file not found' });
+      }
+      const stat = fs.statSync(apkPath);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': `attachment; filename="${apkName}"`,
+        'Content-Length': stat.size,
+        'Cache-Control': 'no-cache'
+      });
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      fs.createReadStream(apkPath).pipe(res);
+      return;
+    }
+
     // 3. Public Webhook Ingestion Endpoint: /hook/:channelKey
     const hookMatch = pathname.match(/^\/hook\/([A-Za-z0-9_-]+)$/);
     if (hookMatch) {
@@ -230,6 +286,54 @@ export function createRequestHandler({ config, db, wsHub }) {
           connected_devices: wsHub.listClients(),
           unread_count,
           server_time: Date.now()
+        });
+      }
+
+      // POST /api/app/notify — push real-time OTA update signal (+ optional webhook notice for older clients)
+      if (method === 'POST' && pathname === '/api/app/notify') {
+        const release = loadLatestRelease(baseUrl);
+        if (!release) {
+          return sendJson(res, 404, { ok: false, error: 'No app release published yet' });
+        }
+        wsHub.broadcast({
+          type: 'app_update',
+          update: release
+        });
+
+        let noticeId = null;
+        if (bodyJson.push_webhook !== false) {
+          const channels = db.listChannels();
+          const targetCh = (bodyJson.channel_id && db.getChannel(bodyJson.channel_id)) || channels[0] || null;
+          const title = bodyJson.title || `瑞通知有新版本 v${release.version_name}`;
+          const sizeMb = (release.size / (1024 * 1024)).toFixed(2);
+          const bodyText = [
+            release.changelog || '新版本已就绪，支持应用内一键在线更新。',
+            `安装包大小: ${sizeMb} MB`,
+            '点击下方「打开链接」直接下载安装（升级后支持应用内自动检查与一键更新）。'
+          ].join('\n');
+          const saved = db.createMessage({
+            channel_id: targetCh ? targetCh.id : null,
+            channel_name: targetCh ? targetCh.name : '瑞通知更新',
+            method: 'POST',
+            source_ip: extractClientIp(req),
+            headers: { 'x-ruinotify-update': release.version_name },
+            query: {},
+            raw_body: JSON.stringify(release, null, 2),
+            parsed_title: title,
+            parsed_body: bodyText,
+            priority: 'high',
+            action_url: release.download_url,
+            copy_text: ''
+          });
+          noticeId = saved.id;
+          wsHub.broadcast({ type: 'webhook', data: saved });
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          delivered_clients: wsHub.getClientCount(),
+          notice_id: noticeId,
+          release
         });
       }
 

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hookbell.app.data.ApiClient
+import com.hookbell.app.data.AppReleaseInfo
 import com.hookbell.app.data.ChannelItem
 import com.hookbell.app.data.ChannelLocalPrefs
 import com.hookbell.app.data.CreateChannelRequest
@@ -12,6 +13,7 @@ import com.hookbell.app.data.ServerConfig
 import com.hookbell.app.data.SettingsStore
 import com.hookbell.app.data.TemplateRule
 import com.hookbell.app.data.WebhookMessage
+import com.hookbell.app.service.AppUpdater
 import com.hookbell.app.service.ConnectionState
 import com.hookbell.app.service.PushBus
 import com.hookbell.app.service.WebhookPushService
@@ -51,7 +53,11 @@ data class HookBellUiState(
     val searchQuery: String = "",
     val isLoading: Boolean = false,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
-    val statusDetail: String = "未连接"
+    val statusDetail: String = "未连接",
+    val availableUpdate: AppReleaseInfo? = null,
+    val showUpdateDialog: Boolean = false,
+    val isCheckingUpdate: Boolean = false,
+    val updateDownloadProgress: Float? = null
 ) {
     val serviceContacts: List<ServiceContact>
         get() = buildServiceContacts(channels, messages, channelPrefs)
@@ -151,10 +157,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 WebhookPushService.start(application)
             }
             refreshAll()
+            checkForUpdate(silent = true, autoOpenDialog = false)
         }
     }
 
     private fun observePushBus() {
+        viewModelScope.launch {
+            PushBus.appUpdates.collect { release ->
+                val currentCode = AppUpdater.installedVersionCode(getApplication())
+                if (release.versionCode.toLong() > currentCode) {
+                    _uiState.update {
+                        it.copy(availableUpdate = release, showUpdateDialog = true)
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             PushBus.connectionState.collect { state ->
                 _uiState.update { it.copy(connectionState = state) }
@@ -601,6 +618,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             WebhookPushService.stop(getApplication())
             _toastEvent.tryEmit("已关闭后台推送服务")
+        }
+    }
+
+    fun checkForUpdate(silent: Boolean = false, autoOpenDialog: Boolean = true) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) {
+            if (!silent) _toastEvent.tryEmit("请先配置中继服务器地址")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingUpdate = true) }
+            try {
+                val latest = apiClient.getLatestAppRelease(cfg)
+                val currentCode = AppUpdater.installedVersionCode(getApplication())
+                if (latest != null && latest.versionCode.toLong() > currentCode) {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = latest,
+                            showUpdateDialog = autoOpenDialog || it.showUpdateDialog
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(isCheckingUpdate = false, availableUpdate = null) }
+                    if (!silent) _toastEvent.tryEmit("当前已是最新版本 (v${AppUpdater.installedVersionName(getApplication())})")
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isCheckingUpdate = false) }
+                if (!silent) _toastEvent.tryEmit("检查更新失败: ${e.message}")
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_uiState.value.availableUpdate != null) {
+            _uiState.update { it.copy(showUpdateDialog = true) }
+        } else {
+            checkForUpdate(silent = false, autoOpenDialog = true)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_uiState.value.updateDownloadProgress == null) {
+            _uiState.update { it.copy(showUpdateDialog = false) }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = _uiState.value.availableUpdate ?: return
+        if (_uiState.value.updateDownloadProgress != null) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateDownloadProgress = 0f) }
+            try {
+                val dest = AppUpdater.apkDestination(app, release.apkName)
+                apiClient.downloadApk(release.downloadUrl, dest) { p ->
+                    _uiState.update { it.copy(updateDownloadProgress = p) }
+                }
+                _uiState.update { it.copy(updateDownloadProgress = null) }
+                val started = AppUpdater.installApk(app, dest)
+                if (started) {
+                    _uiState.update { it.copy(showUpdateDialog = false) }
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(updateDownloadProgress = null) }
+                _toastEvent.tryEmit("更新下载失败: ${e.message}")
+            }
         }
     }
 }

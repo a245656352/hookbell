@@ -41,6 +41,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLinkIntent(intent: Intent?) {
+        val openUpdate = intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_UPDATE, false) == true
+        if (openUpdate) {
+            viewModel.checkForUpdate(silent = false, autoOpenDialog = true)
+            return
+        }
         val messageId = intent?.getLongExtra(NotificationHelper.EXTRA_MESSAGE_ID, -1L) ?: -1L
         if (messageId > 0L) {
             viewModel.openMessageById(messageId)

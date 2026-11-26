@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.hookbell.app.MainActivity
 import com.hookbell.app.R
+import com.hookbell.app.data.AppReleaseInfo
 import com.hookbell.app.data.WebhookMessage
 
 object NotificationHelper {
@@ -25,7 +26,9 @@ object NotificationHelper {
     const val CHANNEL_LOW = "hookbell_low"
 
     const val NOTIFICATION_ID_SERVICE = 1001
+    const val NOTIFICATION_ID_UPDATE = 1002
     const val EXTRA_MESSAGE_ID = "extra_message_id"
+    const val EXTRA_OPEN_UPDATE = "extra_open_update"
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -178,5 +181,38 @@ object NotificationHelper {
         }
 
         NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+    }
+
+    fun showAppUpdateNotification(context: Context, release: AppReleaseInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_UPDATE, true)
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_UPDATE,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val body = release.changelog.ifBlank { "点击打开瑞通知，立即在线下载安装新版本。" }
+        val builder = NotificationCompat.Builder(context, CHANNEL_HIGH)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("瑞通知发现新版本 v${release.versionName}")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+
+        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_UPDATE, builder.build())
     }
 }

@@ -10,6 +10,7 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.hookbell.app.data.ApiClient
+import com.hookbell.app.data.AppReleaseInfo
 import com.hookbell.app.data.SettingsStore
 import com.hookbell.app.data.WebhookMessage
 import com.hookbell.app.data.WsEnvelope
@@ -50,6 +51,9 @@ object PushBus {
     private val _incomingMessages = MutableSharedFlow<WebhookMessage>(extraBufferCapacity = 64)
     val incomingMessages: SharedFlow<WebhookMessage> = _incomingMessages.asSharedFlow()
 
+    private val _appUpdates = MutableSharedFlow<AppReleaseInfo>(extraBufferCapacity = 8)
+    val appUpdates: SharedFlow<AppReleaseInfo> = _appUpdates.asSharedFlow()
+
     fun updateState(state: ConnectionState, detail: String) {
         _connectionState.value = state
         _statusDetail.value = detail
@@ -57,6 +61,10 @@ object PushBus {
 
     fun emitMessage(msg: WebhookMessage) {
         _incomingMessages.tryEmit(msg)
+    }
+
+    fun emitAppUpdate(release: AppReleaseInfo) {
+        _appUpdates.tryEmit(release)
     }
 }
 
@@ -171,8 +179,17 @@ class WebhookPushService : Service() {
                 if (webSocket !== this@WebhookPushService.webSocket) return
                 try {
                     val envelope = apiClient.json.decodeFromString<WsEnvelope>(text)
-                    if (envelope.type == "webhook" && envelope.data != null) {
-                        handleIncomingWebhook(envelope.data)
+                    when {
+                        envelope.type == "webhook" && envelope.data != null -> {
+                            handleIncomingWebhook(envelope.data)
+                        }
+                        envelope.type == "app_update" && envelope.update != null -> {
+                            val rel = envelope.update
+                            if (rel.versionCode.toLong() > AppUpdater.installedVersionCode(this@WebhookPushService)) {
+                                PushBus.emitAppUpdate(rel)
+                                NotificationHelper.showAppUpdateNotification(this@WebhookPushService, rel)
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                 }

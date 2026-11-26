@@ -23,7 +23,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import com.hookbell.app.service.AppUpdater
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,7 +51,8 @@ import com.hookbell.app.ui.theme.IosRedLight
 fun SettingsScreen(
     uiState: HookBellUiState,
     onSaveAndConnect: (serverUrl: String, apiToken: String, deviceName: String, bgEnabled: Boolean) -> Unit,
-    onToggleBackground: (Boolean) -> Unit
+    onToggleBackground: (Boolean) -> Unit,
+    onCheckUpdate: () -> Unit
 ) {
     val ios = IosColors
     val context = LocalContext.current
@@ -240,10 +245,50 @@ fun SettingsScreen(
             }
         }
 
-        // Section 4: About
+        // Section 4: About & Online Update
         Column {
-            IosSectionHeader("关于")
+            IosSectionHeader("关于与更新")
             IosGroupedCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onCheckUpdate)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IosIconTile(
+                        icon = Icons.Default.SystemUpdate,
+                        backgroundColor = ios.blue
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = if (uiState.isCheckingUpdate) "正在检查更新..." else "检查在线更新",
+                        fontSize = 15.5.sp,
+                        color = ios.label,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val upd = uiState.availableUpdate
+                    if (upd != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ios.red)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "v${upd.versionName}",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    IosChevron()
+                }
+
+                IosHairlineDivider(startPadding = 57.dp)
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -262,7 +307,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "v2.0.1",
+                        text = "v${AppUpdater.installedVersionName(context)}",
                         fontSize = 14.5.sp,
                         color = ios.secondaryLabel
                     )

@@ -30,12 +30,16 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.hookbell.app.service.AppUpdater
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -250,6 +254,7 @@ fun HookBellScreen(viewModel: MainViewModel) {
             IosBottomTabBar(
                 selectedTab = selectedTab,
                 unreadCount = uiState.unreadCount,
+                hasUpdate = uiState.availableUpdate != null,
                 onSelect = { selectedTab = it }
             )
         }
@@ -319,10 +324,83 @@ fun HookBellScreen(viewModel: MainViewModel) {
                     onSaveAndConnect = { url, tk, dev, bg ->
                         viewModel.saveAndConnect(url, tk, dev, bg)
                     },
-                    onToggleBackground = { viewModel.toggleBackgroundService(it) }
+                    onToggleBackground = { viewModel.toggleBackgroundService(it) },
+                    onCheckUpdate = { viewModel.openUpdateDialog() }
                 )
             }
         }
+    }
+
+    // Global iOS Flat OTA Update Modal
+    val updateInfo = uiState.availableUpdate
+    if (uiState.showUpdateDialog && updateInfo != null) {
+        val progress = uiState.updateDownloadProgress
+        val isDownloading = progress != null
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissUpdateDialog() },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Column {
+                    Text(
+                        text = "发现新版本 v${updateInfo.versionName}",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ios.label
+                    )
+                    if (updateInfo.size > 0L) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "安装包大小：${AppUpdater.formatFileSize(updateInfo.size)}",
+                            fontSize = 12.5.sp,
+                            color = ios.secondaryLabel
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = updateInfo.changelog.ifBlank { "包含体验优化与新功能，建议立即更新。" },
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = ios.label.copy(alpha = 0.88f)
+                    )
+                    if (isDownloading) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(
+                                progress = { progress.coerceIn(0f, 1f) },
+                                color = ios.blue,
+                                trackColor = ios.fillBackground,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                            Text(
+                                text = "正在下载安装包 ${(progress * 100).toInt()}%...",
+                                fontSize = 12.5.sp,
+                                color = ios.secondaryLabel
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (!isDownloading) {
+                    TextButton(onClick = { viewModel.downloadAndInstallUpdate() }) {
+                        Text("立即更新", color = ios.blue, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                if (!isDownloading) {
+                    TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                        Text("稍后再说", color = ios.secondaryLabel)
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -330,6 +408,7 @@ fun HookBellScreen(viewModel: MainViewModel) {
 private fun IosBottomTabBar(
     selectedTab: Int,
     unreadCount: Int,
+    hasUpdate: Boolean,
     onSelect: (Int) -> Unit
 ) {
     val ios = IosColors
@@ -369,7 +448,7 @@ private fun IosBottomTabBar(
                 selected = selectedTab == 2,
                 selectedIcon = Icons.Filled.Settings,
                 unselectedIcon = Icons.Outlined.Settings,
-                badgeCount = 0,
+                badgeCount = if (hasUpdate) 1 else 0,
                 onClick = { onSelect(2) },
                 modifier = Modifier.weight(1f)
             )
