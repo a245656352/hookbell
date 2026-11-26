@@ -15,6 +15,7 @@ import com.hookbell.app.data.TemplateRule
 import com.hookbell.app.data.WebhookMessage
 import com.hookbell.app.service.AppUpdater
 import com.hookbell.app.service.ConnectionState
+import com.hookbell.app.service.NotificationHelper
 import com.hookbell.app.service.PushBus
 import com.hookbell.app.service.WebhookPushService
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -270,6 +271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openChannelChat(channelId: String) {
+        NotificationHelper.clearChannelNotification(getApplication(), channelId)
         val current = _uiState.value
         val localMsgs = current.messages
             .filter { msgChannelKey(it) == channelId }
@@ -400,6 +402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 apiClient.markAllRead(cfg)
+                NotificationHelper.clearAllSmsConversations(getApplication())
                 _uiState.update { state ->
                     state.copy(
                         messages = state.messages.map { it.copy(isRead = true) },

@@ -188,16 +188,22 @@ export function createRequestHandler({ config, db, wsHub }) {
       return;
     }
 
-    // 3. Public Webhook Ingestion Endpoint: /hook/:channelKey
+    // 3. Public Webhook Ingestion Endpoint: /hook/:channelKey and ServerChan-compatible /:channelKey.send
     const hookMatch = pathname.match(/^\/hook\/([A-Za-z0-9_-]+)$/);
-    if (hookMatch) {
-      const channelKey = hookMatch[1];
+    const serverChanMatch = !hookMatch ? pathname.match(/^\/([A-Za-z0-9_-]+)\.send$/) : null;
+    if (hookMatch || serverChanMatch) {
+      const isServerChan = Boolean(serverChanMatch);
+      const channelKey = (hookMatch || serverChanMatch)[1];
       const channel = db.getChannelByKey(channelKey);
       if (!channel) {
-        return sendJson(res, 404, { ok: false, error: 'Channel not found' });
+        return sendJson(res, 404, isServerChan
+          ? { code: 404, message: 'Channel not found', errno: 404, ok: false, error: 'Channel not found' }
+          : { ok: false, error: 'Channel not found' });
       }
       if (!channel.enabled) {
-        return sendJson(res, 403, { ok: false, error: 'Channel is disabled' });
+        return sendJson(res, 403, isServerChan
+          ? { code: 403, message: 'Channel is disabled', errno: 403, ok: false, error: 'Channel is disabled' }
+          : { ok: false, error: 'Channel is disabled' });
       }
 
       let rawBody = '';
@@ -221,7 +227,9 @@ export function createRequestHandler({ config, db, wsHub }) {
         }
       }
 
-      const template = channel.template_id ? db.getTemplate(channel.template_id) : null;
+      const template = isServerChan
+        ? (db.getTemplate('tpl_serverchan') || (channel.template_id ? db.getTemplate(channel.template_id) : null))
+        : (channel.template_id ? db.getTemplate(channel.template_id) : null);
       const parsed = applyWebhookTemplate({
         channel,
         template,
@@ -245,6 +253,23 @@ export function createRequestHandler({ config, db, wsHub }) {
         type: 'webhook',
         data: saved
       });
+
+      if (isServerChan) {
+        return sendJson(res, 200, {
+          code: 0,
+          message: '',
+          data: {
+            pushid: String(saved.id),
+            readkey: channel.channel_key,
+            error: 'SUCCESS',
+            errno: 0
+          },
+          ok: true,
+          id: saved.id,
+          channel: channel.name,
+          delivered_clients: wsHub.getClientCount()
+        });
+      }
 
       return sendJson(res, 200, {
         ok: true,

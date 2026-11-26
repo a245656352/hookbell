@@ -61,6 +61,18 @@ const BUILTIN_TEMPLATES = [
     copy_template: '',
     copy_regex: '',
     is_builtin: 1
+  },
+  {
+    id: 'tpl_serverchan',
+    name: 'Server酱 (ServerChan)',
+    description: '兼容 Server酱 Turbo / Server酱³（title/text、desp/short、表单与 GET/POST），支持 /<channel_key>.send 直连协议',
+    title_template: '{{payload.title || payload.text || query.title || query.text || channel.name}}',
+    body_template: '{{payload.desp || payload.short || payload.content || payload.body || query.desp || query.short || rawBody}}',
+    priority_template: '{{headers.x-hookbell-priority || payload.priority || query.priority || channel.default_priority}}',
+    url_template: '{{payload.url || query.url || ""}}',
+    copy_template: '{{payload.code || payload.copy || query.copy || ""}}',
+    copy_regex: '(?:验证码|校验码|动态码|code|otp)[^0-9A-Za-z]{0,6}([0-9]{4,8})',
+    is_builtin: 1
   }
 ];
 

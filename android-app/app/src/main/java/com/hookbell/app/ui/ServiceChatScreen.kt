@@ -93,7 +93,7 @@ fun ServiceChatScreen(
     }
 
     Scaffold(
-        containerColor = ios.groupedBackground,
+        containerColor = ios.cardBackground,
         topBar = {
             Column(
                 modifier = Modifier
@@ -622,148 +622,131 @@ private fun IosNotificationCard(
 ) {
     val ios = IosColors
     val hasActionUrl = msg.actionUrl.startsWith("http://") || msg.actionUrl.startsWith("https://")
+    val smsBubbleBg = if (ios.isDark) Color(0xFF262629) else Color(0xFFE9E9EB)
+    val smsBubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 5.dp)
+    val titleText = msg.parsedTitle.trim()
+    val bodyText = msg.parsedBody.ifBlank { msg.rawBody }.trim()
+    val showTitle = titleText.isNotEmpty() && titleText != contact.name
 
-    IosGroupedCard(
-        cornerRadius = 14.dp,
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 15.dp, vertical = 13.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom
         ) {
-            // iOS Notification Header: small squircle avatar + title + priority pill / delete button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            // Classic iOS SMS / iMessage flat bubble (max 86% width, crisp bottom-left tail corner)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(if (isEditing) 0.80f else 0.86f)
+                    .clip(smsBubbleShape)
+                    .background(smsBubbleBg)
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    ServiceAvatar(
-                        name = contact.name,
-                        channelId = contact.channelId,
-                        customEmoji = contact.customEmoji,
-                        size = 24.dp
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = msg.parsedTitle.ifBlank { contact.name },
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        color = ios.label,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (isEditing) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(ios.red)
-                            .clickable(onClick = onDeleteClick)
-                            .padding(horizontal = 9.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = "删除",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                } else if (msg.priority.lowercase() in listOf("urgent", "high")) {
-                    Spacer(Modifier.width(8.dp))
+                if (msg.priority.lowercase() in listOf("urgent", "high")) {
                     PriorityBadge(msg.priority)
                 }
+
+                if (showTitle) {
+                    Text(
+                        text = titleText,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        color = ios.label
+                    )
+                }
+
+                if (bodyText.isNotBlank()) {
+                    Text(
+                        text = bodyText,
+                        fontSize = 15.sp,
+                        lineHeight = 21.5.sp,
+                        color = ios.label.copy(alpha = if (showTitle) 0.90f else 1f)
+                    )
+                }
             }
 
-            // Body text
-            val bodyText = msg.parsedBody.ifBlank { msg.rawBody }
-            if (bodyText.isNotBlank()) {
-                Text(
-                    text = bodyText,
-                    fontSize = 14.5.sp,
-                    lineHeight = 21.sp,
-                    color = ios.label.copy(alpha = 0.85f)
-                )
-            }
-
-            // Highlighted Verification Code / Copy Text box (flat iOS fill)
-            if (msg.copyText.isNotBlank()) {
-                Row(
+            if (isEditing) {
+                Spacer(Modifier.width(8.dp))
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ios.groupedBackground)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ios.red)
+                        .clickable(onClick = onDeleteClick)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = msg.copyText,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        color = ios.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        text = "删除",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(ios.blue)
-                            .clickable { onCopyCode(msg.copyText) }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "复制",
-                            color = Color.White,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 }
             }
         }
 
-        // Clean iOS hairline action row at bottom of card
-        if (hasActionUrl) {
-            IosHairlineDivider(startPadding = 15.dp)
+        // Quick SMS-style action pills right beneath the bubble (Copy OTP / Open Link)
+        if (msg.copyText.isNotBlank() || hasActionUrl) {
+            Spacer(Modifier.height(6.dp))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenUrl(msg.actionUrl) }
-                    .padding(horizontal = 15.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.OpenInBrowser,
-                        contentDescription = null,
-                        tint = ios.blue,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "打开关联链接",
-                        color = ios.blue,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                if (msg.copyText.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ios.blue.copy(alpha = 0.13f))
+                            .clickable { onCopyCode(msg.copyText) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            tint = ios.blue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (msg.copyText.length <= 12) "复制 ${msg.copyText}" else "复制内容",
+                            color = ios.blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
-                IosChevron()
+                if (hasActionUrl) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ios.fillBackground.copy(alpha = 0.8f))
+                            .clickable { onOpenUrl(msg.actionUrl) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInBrowser,
+                            contentDescription = null,
+                            tint = ios.blue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "打开链接",
+                            color = ios.blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
         }
     }

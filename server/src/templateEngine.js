@@ -161,8 +161,8 @@ export function applyWebhookTemplate({ channel, template, headers, query, rawBod
   };
 
   const tpl = template || {
-    title_template: '{{payload.title || payload.subject || query.title || channel.name}}',
-    body_template: '{{payload.body || payload.message || payload.content || payload.text || query.body || rawBody}}',
+    title_template: '{{payload.title || payload.text || payload.subject || query.title || query.text || channel.name}}',
+    body_template: '{{payload.body || payload.desp || payload.short || payload.message || payload.content || payload.text || query.body || query.desp || query.short || rawBody}}',
     priority_template: '{{headers.x-hookbell-priority || payload.priority || query.priority || channel.default_priority}}',
     url_template: '{{payload.url || payload.link || payload.html_url || query.url}}',
     copy_template: '{{payload.code || payload.otp || payload.copy || query.copy}}',
