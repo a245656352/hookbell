@@ -33,7 +33,7 @@ try {
 
 $apkSrc = Join-Path $androidAppDir 'app\build\outputs\apk\debug\app-debug.apk'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-$apkDest = Join-Path $distDir 'RuiNotify-v2.3.0.apk'
+$apkDest = Join-Path $distDir 'RuiNotify-v2.3.1.apk'
 Copy-Item -Path $apkSrc -Destination $apkDest -Force
 
 $sizeMb = [math]::Round((Get-Item $apkDest).Length / 1MB, 2)

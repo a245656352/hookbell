@@ -165,6 +165,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastEvent = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastEvent: SharedFlow<String> = _toastEvent.asSharedFlow()
 
+    private var lastAutoUpdateCheckAt: Long = 0L
+
     init {
         observePushBus()
         val cfg = settingsStore.loadConfig()
@@ -183,8 +185,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             PushBus.appUpdates.collect { release ->
                 val currentCode = AppUpdater.installedVersionCode(getApplication())
                 if (release.versionCode.toLong() > currentCode) {
-                    _uiState.update {
-                        it.copy(availableUpdate = release, showUpdateDialog = true)
+                    _uiState.update { cur ->
+                        val existingCode = cur.availableUpdate?.versionCode ?: 0
+                        val best = if (release.versionCode >= existingCode) release else cur.availableUpdate
+                        cur.copy(availableUpdate = best, showUpdateDialog = true)
                     }
                 }
             }
@@ -192,6 +196,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             PushBus.connectionState.collect { state ->
                 _uiState.update { it.copy(connectionState = state) }
+                if (state == ConnectionState.CONNECTED) {
+                    onAppForegrounded()
+                }
             }
         }
         viewModelScope.launch {
@@ -641,6 +648,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onAppForegrounded() {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoUpdateCheckAt < 30_000L) return
+        lastAutoUpdateCheckAt = now
+        checkForUpdate(silent = true, autoOpenDialog = false)
+    }
+
     fun checkForUpdate(silent: Boolean = false, autoOpenDialog: Boolean = true) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) {
@@ -652,6 +668,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val latest = apiClient.getLatestAppRelease(cfg)
                 val currentCode = AppUpdater.installedVersionCode(getApplication())
+                lastAutoUpdateCheckAt = System.currentTimeMillis()
                 if (latest != null && latest.versionCode.toLong() > currentCode) {
                     _uiState.update {
                         it.copy(
@@ -672,11 +689,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openUpdateDialog() {
-        if (_uiState.value.availableUpdate != null) {
-            _uiState.update { it.copy(showUpdateDialog = true) }
-        } else {
-            checkForUpdate(silent = false, autoOpenDialog = true)
-        }
+        // Always fetch latest release from server so stale cached versions are never installed
+        checkForUpdate(silent = false, autoOpenDialog = true)
     }
 
     fun dismissUpdateDialog() {
@@ -686,12 +700,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadAndInstallUpdate() {
-        val release = _uiState.value.availableUpdate ?: return
+        val cachedRelease = _uiState.value.availableUpdate ?: return
         if (_uiState.value.updateDownloadProgress != null) return
         val app = getApplication<Application>()
+        val cfg = _uiState.value.config
         viewModelScope.launch {
             _uiState.update { it.copy(updateDownloadProgress = 0f) }
             try {
+                // Re-verify latest release right before downloading so users jump straight to newest version
+                val latestOnServer = if (cfg.isConfigured) {
+                    try {
+                        apiClient.getLatestAppRelease(cfg)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+                val release = if (latestOnServer != null && latestOnServer.versionCode > cachedRelease.versionCode) {
+                    _uiState.update { it.copy(availableUpdate = latestOnServer) }
+                    latestOnServer
+                } else {
+                    cachedRelease
+                }
+
                 val dest = AppUpdater.apkDestination(app, release.apkName)
                 apiClient.downloadApk(release.downloadUrl, dest) { p ->
                     _uiState.update { it.copy(updateDownloadProgress = p) }

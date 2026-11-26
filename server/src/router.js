@@ -136,6 +136,16 @@ export function createRequestHandler({ config, db, wsHub }) {
 
     // 2.5 Public App OTA Release Metadata & APK Download
     const releasesDir = path.join(config.dataDir, 'releases');
+    const parsePublishedAt = (raw, fallbackMs) => {
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+      if (typeof raw === 'string' && raw.trim()) {
+        const asNum = Number(raw);
+        if (Number.isFinite(asNum) && asNum > 0) return asNum;
+        const parsed = Date.parse(raw);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+      return Math.floor(fallbackMs);
+    };
     const loadLatestRelease = (baseUrl) => {
       const metaPath = path.join(releasesDir, 'latest.json');
       if (!fs.existsSync(metaPath)) return null;
@@ -153,7 +163,8 @@ export function createRequestHandler({ config, db, wsHub }) {
         size: Number(meta.size ?? stat.size),
         sha256: String(meta.sha256 ?? ''),
         download_url: `${baseUrl}/downloads/${encodeURIComponent(apkName)}`,
-        published_at: Number(meta.published_at ?? meta.publishedAt ?? stat.mtimeMs)
+        latest_download_url: `${baseUrl}/downloads/latest.apk`,
+        published_at: parsePublishedAt(meta.published_at ?? meta.publishedAt, stat.mtimeMs)
       };
     };
 
@@ -166,10 +177,39 @@ export function createRequestHandler({ config, db, wsHub }) {
       return sendJson(res, 200, { ok: true, data: release });
     }
 
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/downloads/latest.apk') {
+      const baseUrl = getBaseUrl(req, config);
+      const release = loadLatestRelease(baseUrl);
+      if (!release) {
+        return sendJson(res, 404, { ok: false, error: 'No app release published yet' });
+      }
+      const apkPath = path.join(releasesDir, release.apk_name);
+      const stat = fs.statSync(apkPath);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': `attachment; filename="${release.apk_name}"`,
+        'Content-Length': stat.size,
+        'Cache-Control': 'no-store'
+      });
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      fs.createReadStream(apkPath).pipe(res);
+      return;
+    }
+
     const downloadMatch = pathname.match(/^\/downloads\/([A-Za-z0-9._-]+\.apk)$/);
     if ((method === 'GET' || method === 'HEAD') && downloadMatch) {
-      const apkName = path.basename(downloadMatch[1]);
-      const apkPath = path.join(releasesDir, apkName);
+      let apkName = path.basename(downloadMatch[1]);
+      let apkPath = path.join(releasesDir, apkName);
+      if (!fs.existsSync(apkPath)) {
+        const latest = loadLatestRelease(getBaseUrl(req, config));
+        if (latest) {
+          apkName = latest.apk_name;
+          apkPath = path.join(releasesDir, apkName);
+        }
+      }
       if (!fs.existsSync(apkPath)) {
         return sendJson(res, 404, { ok: false, error: 'APK file not found' });
       }
@@ -178,7 +218,7 @@ export function createRequestHandler({ config, db, wsHub }) {
         'Content-Type': 'application/vnd.android.package-archive',
         'Content-Disposition': `attachment; filename="${apkName}"`,
         'Content-Length': stat.size,
-        'Cache-Control': 'no-cache'
+        'Cache-Control': 'no-store'
       });
       if (method === 'HEAD') {
         res.end();
@@ -369,7 +409,7 @@ export function createRequestHandler({ config, db, wsHub }) {
             parsed_title: title,
             parsed_body: bodyText,
             priority: 'high',
-            action_url: release.download_url,
+            action_url: release.latest_download_url || release.download_url,
             copy_text: ''
           });
           noticeId = saved.id;
