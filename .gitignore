@@ -2,8 +2,11 @@
 data/
 server/data/
 .tools/
+.signing/
 dist/
 LOCAL_NOTES.md
+services.json
+keystore.properties
 *.db
 *.db-shm
 *.db-wal

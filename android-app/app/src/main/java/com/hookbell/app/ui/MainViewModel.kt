@@ -726,6 +726,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 apiClient.downloadApk(release.downloadUrl, dest) { p ->
                     _uiState.update { it.copy(updateDownloadProgress = p) }
                 }
+                val verified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    AppUpdater.verifyApkSha256(dest, release.sha256)
+                }
+                if (!verified) {
+                    dest.delete()
+                    _uiState.update { it.copy(updateDownloadProgress = null) }
+                    _toastEvent.tryEmit("安装包 SHA-256 校验失败，已终止安装，请重试")
+                    return@launch
+                }
                 _uiState.update { it.copy(updateDownloadProgress = null) }
                 val started = AppUpdater.installApk(app, dest)
                 if (started) {

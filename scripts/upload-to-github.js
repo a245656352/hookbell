@@ -16,7 +16,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const TOKEN = (process.env.GITHUB_TOKEN || '').trim();
 const REPO_NAME = (process.argv[2] || 'hookbell').trim();
-const RELEASE_TAG = (process.env.RELEASE_TAG || 'v2.3.1').trim();
+const RELEASE_TAG = (process.env.RELEASE_TAG || 'v2.4.0').trim();
 const RELEASE_TITLE = (process.env.RELEASE_TITLE || `瑞通知 ${RELEASE_TAG}`).trim();
 const RELEASE_NOTES = (process.env.RELEASE_NOTES || '').trim();
 const COMMIT_MSG = (process.env.COMMIT_MSG || `release(${RELEASE_TAG}): update 瑞通知`).trim();
@@ -32,8 +32,8 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-const IGNORE_DIRS = new Set(['.git', '.tools', '.kotlin', 'node_modules', 'data', '.gradle', '.idea', 'build', 'dist']);
-const IGNORE_FILES = new Set(['.admin_token', 'local.properties', 'LOCAL_NOTES.md', 'services.json', 'Thumbs.db', '.DS_Store']);
+const IGNORE_DIRS = new Set(['.git', '.tools', '.signing', '.kotlin', 'node_modules', 'data', '.gradle', '.idea', 'build', 'dist']);
+const IGNORE_FILES = new Set(['.admin_token', 'local.properties', 'LOCAL_NOTES.md', 'services.json', 'keystore.properties', 'Thumbs.db', '.DS_Store']);
 
 function collectFiles(dir, relPrefix = '') {
   const results = [];
@@ -42,7 +42,7 @@ function collectFiles(dir, relPrefix = '') {
       if (IGNORE_DIRS.has(entry.name)) continue;
       results.push(...collectFiles(path.join(dir, entry.name), relPrefix ? `${relPrefix}/${entry.name}` : entry.name));
     } else if (entry.isFile()) {
-      if (IGNORE_FILES.has(entry.name) || entry.name.endsWith('.db') || entry.name.endsWith('.apk') || entry.name.endsWith('.tar.gz')) continue;
+      if (IGNORE_FILES.has(entry.name) || entry.name.endsWith('.db') || entry.name.endsWith('.apk') || entry.name.endsWith('.tar.gz') || entry.name.endsWith('.jks') || entry.name.endsWith('.keystore')) continue;
       const fullPath = path.join(dir, entry.name);
       const repoPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
       results.push({ fullPath, repoPath });
