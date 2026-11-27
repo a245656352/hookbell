@@ -234,3 +234,135 @@ test('HookBell end-to-end relay, templates, secret auth, history, and WebSocket 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Multi-user registration, personal links, strict data isolation, and server-side user settings', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hookbell-multiuser-'));
+  const adminToken = 'hb_admin_master_secret';
+  const instance = createHookBellServer({
+    port: 0,
+    host: '127.0.0.1',
+    dataDir: tmpDir,
+    adminToken
+  });
+
+  const addr = await instance.start();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  let aliceWs;
+  let bobWs;
+
+  try {
+    // 1. Register Alice & Bob — each gets unique token + personal default channel & links
+    const regAliceRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'password123', display_name: 'Alice' })
+    });
+    assert.equal(regAliceRes.status, 201);
+    const aliceAuth = await regAliceRes.json();
+    assert.ok(aliceAuth.token.startsWith('hbu_'));
+    assert.ok(aliceAuth.default_channel.webhook_url.includes('/hook/hk_'));
+    assert.ok(aliceAuth.default_channel.serverchan_url.endsWith('.send'));
+
+    const regBobRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bob', password: 'password456', display_name: 'Bob' })
+    });
+    assert.equal(regBobRes.status, 201);
+    const bobAuth = await regBobRes.json();
+    assert.notEqual(aliceAuth.token, bobAuth.token);
+    assert.notEqual(aliceAuth.default_channel.channel_key, bobAuth.default_channel.channel_key);
+
+    // Duplicate username rejected with 409
+    const dupRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ALICE', password: 'password789' })
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Login works and returns same token
+    const loginAliceRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'password123' })
+    });
+    assert.equal(loginAliceRes.status, 200);
+    const loginAlice = await loginAliceRes.json();
+    assert.equal(loginAlice.token, aliceAuth.token);
+
+    // 2. Connect WS for both Alice and Bob
+    aliceWs = await openTestWsClient(addr.port, aliceAuth.token);
+    bobWs = await openTestWsClient(addr.port, bobAuth.token);
+    const aliceWelcome = await aliceWs.nextMessage();
+    const bobWelcome = await bobWs.nextMessage();
+    assert.equal(aliceWelcome.username, 'alice');
+    assert.equal(bobWelcome.username, 'bob');
+
+    // 3. Send webhook to Alice's personal ServerChan link -> ONLY Alice receives it
+    const scRes = await fetch(aliceAuth.default_channel.serverchan_url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Alice 私密通知', desp: '仅 Alice 可见' })
+    });
+    assert.equal(scRes.status, 200);
+    const aliceMsg = await aliceWs.nextMessage();
+    assert.equal(aliceMsg.type, 'webhook');
+    assert.equal(aliceMsg.data.parsed_title, 'Alice 私密通知');
+
+    // Bob should NOT have Alice's message in REST or channels
+    const bobHeaders = { Authorization: `Bearer ${bobAuth.token}`, 'Content-Type': 'application/json' };
+    const aliceHeaders = { Authorization: `Bearer ${aliceAuth.token}`, 'Content-Type': 'application/json' };
+    const bobMsgs = await (await fetch(`${baseUrl}/api/messages`, { headers: bobHeaders })).json();
+    assert.equal(bobMsgs.items.length, 0);
+
+    // Bob cannot read or delete Alice's message or channel
+    const bobStealMsg = await fetch(`${baseUrl}/api/messages/${aliceMsg.data.id}`, { headers: bobHeaders });
+    assert.equal(bobStealMsg.status, 404);
+    const bobDelCh = await fetch(`${baseUrl}/api/channels/${aliceAuth.default_channel.id}`, {
+      method: 'DELETE',
+      headers: bobHeaders
+    });
+    assert.equal(bobDelCh.status, 404);
+
+    // Non-admin cannot call /api/app/notify or /api/admin/users
+    const bobNotify = await fetch(`${baseUrl}/api/app/notify`, { method: 'POST', headers: bobHeaders, body: '{}' });
+    assert.equal(bobNotify.status, 403);
+
+    // 4. Server-side per-user settings persistence (PATCH /api/me -> GET /api/me)
+    const patchRes = await fetch(`${baseUrl}/api/me`, {
+      method: 'PATCH',
+      headers: aliceHeaders,
+      body: JSON.stringify({
+        display_name: 'Alice Pro',
+        komari_url: 'https://komari.alice.test',
+        openlist_url: 'https://pan.alice.test',
+        openlist_username: 'alice_pan',
+        channel_prefs: { [aliceAuth.default_channel.id]: { pinned: true, muted: false, customEmoji: '🚀' } }
+      })
+    });
+    assert.equal(patchRes.status, 200);
+
+    const meRes = await (await fetch(`${baseUrl}/api/me`, { headers: aliceHeaders })).json();
+    assert.equal(meRes.data.display_name, 'Alice Pro');
+    assert.equal(meRes.data.settings.komari_url, 'https://komari.alice.test');
+    assert.equal(meRes.data.settings.openlist_url, 'https://pan.alice.test');
+    assert.equal(meRes.data.settings.channel_prefs[aliceAuth.default_channel.id].pinned, true);
+
+    // Bob's /api/me settings remain completely isolated & empty
+    const bobMe = await (await fetch(`${baseUrl}/api/me`, { headers: bobHeaders })).json();
+    assert.equal(bobMe.data.settings.komari_url, '');
+    assert.equal(bobMe.data.settings.openlist_url, '');
+
+    // Admin can list users summary
+    const adminUsers = await (await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    })).json();
+    assert.equal(adminUsers.items.length, 3); // admin + alice + bob
+  } finally {
+    if (aliceWs) aliceWs.close();
+    if (bobWs) bobWs.close();
+    await instance.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

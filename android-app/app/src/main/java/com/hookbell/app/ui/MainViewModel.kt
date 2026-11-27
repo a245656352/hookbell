@@ -16,6 +16,8 @@ import com.hookbell.app.data.OpenListGetData
 import com.hookbell.app.data.ServerConfig
 import com.hookbell.app.data.SettingsStore
 import com.hookbell.app.data.TemplateRule
+import com.hookbell.app.data.UpdateProfileRequest
+import com.hookbell.app.data.UserProfile
 import com.hookbell.app.data.WebhookMessage
 import com.hookbell.app.service.AppUpdater
 import com.hookbell.app.service.ConnectionState
@@ -57,6 +59,7 @@ data class HookBellUiState(
     val contactFilter: String = "all", // "all" | "unread" | "urgent"
     val searchQuery: String = "",
     val isLoading: Boolean = false,
+    val isAuthLoading: Boolean = false,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val statusDetail: String = "未连接",
     val availableUpdate: AppReleaseInfo? = null,
@@ -175,7 +178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 WebhookPushService.start(application)
             }
             refreshAll()
-            syncIntegratedServicesIfNeeded()
+            syncUserProfileFromServer(forceServices = false)
             checkForUpdate(silent = true, autoOpenDialog = false)
         }
     }
@@ -378,6 +381,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         currentMap[channelId] = transform(prev)
         settingsStore.saveChannelPrefs(currentMap)
         _uiState.update { it.copy(channelPrefs = currentMap) }
+        val cfg = _uiState.value.config
+        if (cfg.isConfigured) {
+            viewModelScope.launch {
+                try {
+                    apiClient.updateMe(cfg, UpdateProfileRequest(channelPrefs = currentMap))
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     fun selectMessage(msg: WebhookMessage?) {
@@ -608,6 +620,204 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun applyUserProfile(profile: UserProfile, forceServices: Boolean = false) {
+        val cur = _uiState.value.config
+        val svc = profile.settings
+        val merged = cur.copy(
+            username = profile.username.ifBlank { cur.username },
+            displayName = profile.displayName.ifBlank { profile.username.ifBlank { cur.displayName } },
+            userRole = profile.role.ifBlank { cur.userRole },
+            komariUrl = if (forceServices || cur.komariUrl.isBlank()) svc.komariUrl.ifBlank { cur.komariUrl } else cur.komariUrl,
+            openListUrl = if (forceServices || cur.openListUrl.isBlank()) svc.openListUrl.ifBlank { cur.openListUrl } else cur.openListUrl,
+            openListUsername = if (forceServices || cur.openListUsername.isBlank()) svc.openListUsername.ifBlank { cur.openListUsername } else cur.openListUsername,
+            openListPassword = if (forceServices || cur.openListPassword.isBlank()) svc.openListPassword.ifBlank { cur.openListPassword } else cur.openListPassword
+        )
+        settingsStore.saveConfig(merged)
+
+        val mergedPrefs = if (svc.channelPrefs.isNotEmpty()) {
+            val combined = _uiState.value.channelPrefs.toMutableMap()
+            for ((k, v) in svc.channelPrefs) {
+                if (forceServices || k !in combined) {
+                    combined[k] = v
+                }
+            }
+            settingsStore.saveChannelPrefs(combined)
+            combined
+        } else {
+            _uiState.value.channelPrefs
+        }
+
+        _uiState.update { it.copy(config = merged, channelPrefs = mergedPrefs) }
+    }
+
+    fun syncUserProfileFromServer(forceServices: Boolean = false) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                val profile = apiClient.getMe(cfg)
+                if (profile != null) {
+                    applyUserProfile(profile, forceServices = forceServices)
+                    if (forceServices) _toastEvent.tryEmit("已从服务器同步账号配置")
+                } else {
+                    syncIntegratedServicesIfNeeded(force = forceServices)
+                }
+            } catch (_: Exception) {
+                syncIntegratedServicesIfNeeded(force = forceServices)
+            }
+        }
+    }
+
+    fun loginWithAccount(
+        serverUrl: String,
+        username: String,
+        password: String,
+        deviceName: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val cleanUrl = serverUrl.trim()
+        if (cleanUrl.isBlank() || username.isBlank() || password.isBlank()) {
+            _toastEvent.tryEmit("请完整填写服务器地址、用户名和密码")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthLoading = true) }
+            try {
+                val res = apiClient.login(cleanUrl, username, password)
+                if (!res.ok || res.token.isBlank()) {
+                    throw IllegalStateException(res.error ?: "登录失败")
+                }
+                val profile = res.user
+                val bgEnabled = _uiState.value.config.backgroundServiceEnabled
+                val newCfg = ServerConfig(
+                    serverUrl = cleanUrl,
+                    apiToken = res.token,
+                    deviceName = deviceName.trim().ifBlank { "Android" },
+                    backgroundServiceEnabled = bgEnabled,
+                    username = profile?.username ?: username.trim(),
+                    displayName = profile?.displayName ?: username.trim(),
+                    userRole = profile?.role ?: "user",
+                    komariUrl = profile?.settings?.komariUrl ?: "",
+                    openListUrl = profile?.settings?.openListUrl ?: "",
+                    openListUsername = profile?.settings?.openListUsername ?: "",
+                    openListPassword = profile?.settings?.openListPassword ?: ""
+                )
+                settingsStore.saveConfig(newCfg)
+                val serverPrefs = profile?.settings?.channelPrefs.orEmpty()
+                settingsStore.saveChannelPrefs(serverPrefs)
+                _uiState.update {
+                    it.copy(
+                        config = newCfg,
+                        channelPrefs = serverPrefs,
+                        isAuthLoading = false,
+                        komariServers = emptyList(),
+                        openListItems = emptyList(),
+                        openListPath = "/"
+                    )
+                }
+                if (bgEnabled) WebhookPushService.start(getApplication())
+                refreshAll()
+                checkForUpdate(silent = true, autoOpenDialog = false)
+                _toastEvent.tryEmit("登录成功，已同步云端数据")
+                onSuccess()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isAuthLoading = false) }
+                _toastEvent.tryEmit("登录失败: ${e.message}")
+            }
+        }
+    }
+
+    fun registerAccount(
+        serverUrl: String,
+        username: String,
+        password: String,
+        displayName: String,
+        deviceName: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val cleanUrl = serverUrl.trim()
+        if (cleanUrl.isBlank() || username.isBlank() || password.isBlank()) {
+            _toastEvent.tryEmit("请完整填写服务器地址、用户名和密码")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthLoading = true) }
+            try {
+                val res = apiClient.register(cleanUrl, username, password, displayName)
+                if (!res.ok || res.token.isBlank()) {
+                    throw IllegalStateException(res.error ?: "注册失败")
+                }
+                val profile = res.user
+                val bgEnabled = _uiState.value.config.backgroundServiceEnabled
+                val newCfg = ServerConfig(
+                    serverUrl = cleanUrl,
+                    apiToken = res.token,
+                    deviceName = deviceName.trim().ifBlank { "Android" },
+                    backgroundServiceEnabled = bgEnabled,
+                    username = profile?.username ?: username.trim(),
+                    displayName = profile?.displayName ?: displayName.trim().ifBlank { username.trim() },
+                    userRole = profile?.role ?: "user"
+                )
+                settingsStore.saveConfig(newCfg)
+                settingsStore.saveChannelPrefs(emptyMap())
+                _uiState.update {
+                    it.copy(
+                        config = newCfg,
+                        channelPrefs = emptyMap(),
+                        isAuthLoading = false,
+                        komariServers = emptyList(),
+                        openListItems = emptyList(),
+                        openListPath = "/"
+                    )
+                }
+                if (bgEnabled) WebhookPushService.start(getApplication())
+                refreshAll()
+                _toastEvent.tryEmit("注册成功！已生成你的专属推送链接")
+                onSuccess()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isAuthLoading = false) }
+                _toastEvent.tryEmit("注册失败: ${e.message}")
+            }
+        }
+    }
+
+    fun updateUserProfile(displayName: String, currentPassword: String, newPassword: String) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            try {
+                val updated = apiClient.updateMe(
+                    cfg,
+                    UpdateProfileRequest(
+                        displayName = displayName.trim().takeIf { it.isNotEmpty() },
+                        currentPassword = currentPassword.takeIf { it.isNotEmpty() },
+                        newPassword = newPassword.takeIf { it.isNotEmpty() }
+                    )
+                )
+                if (updated != null) {
+                    applyUserProfile(updated, forceServices = false)
+                }
+                _toastEvent.tryEmit(if (newPassword.isNotEmpty()) "资料与密码已更新" else "昵称已更新")
+            } catch (e: Exception) {
+                _toastEvent.tryEmit("更新失败: ${e.message}")
+            }
+        }
+    }
+
+    fun logoutAccount() {
+        WebhookPushService.stop(getApplication())
+        NotificationHelper.clearAllSmsConversations(getApplication())
+        val cleared = settingsStore.clearSession()
+        _uiState.update {
+            HookBellUiState(
+                config = cleared,
+                connectionState = ConnectionState.DISCONNECTED,
+                statusDetail = "已退出登录"
+            )
+        }
+        _toastEvent.tryEmit("已退出当前账号")
+    }
+
     fun saveAndConnect(serverUrl: String, apiToken: String, deviceName: String, bgEnabled: Boolean) {
         val updated = _uiState.value.config.copy(
             serverUrl = serverUrl.trim(),
@@ -627,7 +837,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     WebhookPushService.stop(getApplication())
                 }
                 refreshAll()
-                syncIntegratedServicesIfNeeded()
+                syncUserProfileFromServer(forceServices = false)
                 _toastEvent.tryEmit("连接成功，已同步数据")
             } catch (e: Exception) {
                 _toastEvent.tryEmit("连接测试失败: ${e.message}")
@@ -794,7 +1004,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 komariError = null
             )
         }
-        _toastEvent.tryEmit("扩展服务配置已保存")
+        if (updated.isConfigured) {
+            viewModelScope.launch {
+                try {
+                    apiClient.updateMe(
+                        updated,
+                        UpdateProfileRequest(
+                            komariUrl = updated.komariUrl,
+                            openListUrl = updated.openListUrl,
+                            openListUsername = updated.openListUsername,
+                            openListPassword = updated.openListPassword
+                        )
+                    )
+                    _toastEvent.tryEmit("监控与网盘配置已保存并同步到服务器")
+                } catch (_: Exception) {
+                    _toastEvent.tryEmit("已保存到本地（云端同步稍后重试）")
+                }
+            }
+        } else {
+            _toastEvent.tryEmit("扩展服务配置已保存")
+        }
     }
 
     fun refreshKomari(silent: Boolean = false) {

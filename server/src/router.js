@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { ADMIN_USER_ID } from './db.js';
 import { applyWebhookTemplate } from './templateEngine.js';
 import { renderWebUiHtml } from './webUi.js';
 
@@ -71,11 +72,21 @@ function getBaseUrl(req, config) {
   return `${proto}://${host}`;
 }
 
-function isAuthorized(req, url, config) {
+function extractToken(req, url) {
   const auth = req.headers.authorization || '';
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const token = bearer || req.headers['x-api-token'] || url.searchParams.get('token') || '';
-  return Boolean(token) && safeEqual(token, config.adminToken);
+  return bearer || req.headers['x-api-token'] || url.searchParams.get('token') || '';
+}
+
+function resolveAuthUser(req, url, config, db) {
+  const token = extractToken(req, url);
+  if (!token) return null;
+  const user = db.getUserByToken(token, { includeToken: true });
+  if (user) return user;
+  if (safeEqual(token, config.adminToken)) {
+    return db.ensureAdminUser(config.adminToken) || db.getUserById(ADMIN_USER_ID, { includeToken: true });
+  }
+  return null;
 }
 
 function extractClientIp(req) {
@@ -95,6 +106,36 @@ function redactSensitiveHeaders(headers) {
     }
   }
   return out;
+}
+
+function attachChannelUrls(ch, baseUrl) {
+  if (!ch) return null;
+  return {
+    ...ch,
+    webhook_url: `${baseUrl}/hook/${ch.channel_key}`,
+    serverchan_url: `${baseUrl}/${ch.channel_key}.send`
+  };
+}
+
+function loadAdminFallbackServices(config) {
+  const svcPath = path.join(config.dataDir, 'services.json');
+  if (!fs.existsSync(svcPath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(svcPath, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function resolveUserServices(user, config) {
+  const saved = user?.settings || {};
+  const fallback = user?.role === 'admin' ? loadAdminFallbackServices(config) : {};
+  return {
+    komari_url: String(saved.komari_url || fallback.komari_url || ''),
+    openlist_url: String(saved.openlist_url || fallback.openlist_url || ''),
+    openlist_username: String(saved.openlist_username || fallback.openlist_username || ''),
+    openlist_password: String(saved.openlist_password || fallback.openlist_password || '')
+  };
 }
 
 export function createRequestHandler({ config, db, wsHub }) {
@@ -228,6 +269,67 @@ export function createRequestHandler({ config, db, wsHub }) {
       return;
     }
 
+    // 2.6 Public Multi-User Auth Endpoints (/api/auth/register, /api/auth/login)
+    if (method === 'POST' && (pathname === '/api/auth/register' || pathname === '/api/auth/login')) {
+      let bodyJson = {};
+      try {
+        const raw = await readBody(req, config.maxBodyBytes);
+        if (raw.trim()) bodyJson = JSON.parse(raw);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: '请求体 JSON 格式无效' });
+      }
+
+      const baseUrl = getBaseUrl(req, config);
+
+      if (pathname === '/api/auth/register') {
+        try {
+          const { user, defaultChannel } = db.createUser({
+            username: bodyJson.username,
+            password: bodyJson.password,
+            displayName: bodyJson.display_name || bodyJson.displayName || ''
+          });
+          return sendJson(res, 201, {
+            ok: true,
+            token: user.api_token,
+            user,
+            default_channel: attachChannelUrls(defaultChannel, baseUrl)
+          });
+        } catch (err) {
+          if (err.message === 'USERNAME_INVALID') {
+            return sendJson(res, 400, { ok: false, error: '用户名需为 3~32 位字母、数字、下划线、点或短横线' });
+          }
+          if (err.message === 'PASSWORD_TOO_SHORT') {
+            return sendJson(res, 400, { ok: false, error: '密码长度至少 6 位' });
+          }
+          if (err.message === 'USERNAME_EXISTS') {
+            return sendJson(res, 409, { ok: false, error: '该用户名已被注册' });
+          }
+          return sendJson(res, 400, { ok: false, error: '注册失败' });
+        }
+      }
+
+      // POST /api/auth/login
+      const user = db.authenticateUser(bodyJson.username, bodyJson.password);
+      if (!user) {
+        return sendJson(res, 401, { ok: false, error: '用户名或密码错误' });
+      }
+      const userChannels = db.listChannels(user.id);
+      const defaultCh = userChannels[0] ? attachChannelUrls(userChannels[0], baseUrl) : null;
+      const mergedServices = resolveUserServices(user, config);
+      return sendJson(res, 200, {
+        ok: true,
+        token: user.api_token,
+        user: {
+          ...user,
+          settings: {
+            ...user.settings,
+            ...mergedServices
+          }
+        },
+        default_channel: defaultCh
+      });
+    }
+
     // 3. Public Webhook Ingestion Endpoint: /hook/:channelKey and ServerChan-compatible /:channelKey.send
     const hookMatch = pathname.match(/^\/hook\/([A-Za-z0-9_-]+)$/);
     const serverChanMatch = !hookMatch ? pathname.match(/^\/([A-Za-z0-9_-]+)\.send$/) : null;
@@ -267,9 +369,10 @@ export function createRequestHandler({ config, db, wsHub }) {
         }
       }
 
+      const ownerUserId = channel.user_id || ADMIN_USER_ID;
       const template = isServerChan
-        ? (db.getTemplate('tpl_serverchan') || (channel.template_id ? db.getTemplate(channel.template_id) : null))
-        : (channel.template_id ? db.getTemplate(channel.template_id) : null);
+        ? (db.getTemplate('tpl_serverchan') || (channel.template_id ? db.getTemplate(channel.template_id, ownerUserId) : null))
+        : (channel.template_id ? db.getTemplate(channel.template_id, ownerUserId) : null);
       const parsed = applyWebhookTemplate({
         channel,
         template,
@@ -279,6 +382,7 @@ export function createRequestHandler({ config, db, wsHub }) {
       });
 
       const saved = db.createMessage({
+        user_id: ownerUserId,
         channel_id: channel.id,
         channel_name: channel.name,
         method,
@@ -289,7 +393,7 @@ export function createRequestHandler({ config, db, wsHub }) {
         ...parsed
       });
 
-      wsHub.broadcast({
+      const deliveredClients = wsHub.sendToUser(ownerUserId, {
         type: 'webhook',
         data: saved
       });
@@ -307,7 +411,7 @@ export function createRequestHandler({ config, db, wsHub }) {
           ok: true,
           id: saved.id,
           channel: channel.name,
-          delivered_clients: wsHub.getClientCount()
+          delivered_clients: deliveredClients
         });
       }
 
@@ -317,15 +421,17 @@ export function createRequestHandler({ config, db, wsHub }) {
         channel: channel.name,
         parsed_title: saved.parsed_title,
         priority: saved.priority,
-        delivered_clients: wsHub.getClientCount()
+        delivered_clients: deliveredClients
       });
     }
 
     // 4. Protected Management & Mobile App API (/api/*)
     if (pathname.startsWith('/api')) {
-      if (!isAuthorized(req, url, config)) {
+      const authUser = resolveAuthUser(req, url, config, db);
+      if (!authUser) {
         return sendJson(res, 401, { ok: false, error: 'Unauthorized: invalid or missing API token' });
       }
+      const userId = authUser.id;
 
       let bodyJson = {};
       if (['POST', 'PUT', 'PATCH'].includes(method)) {
@@ -343,41 +449,126 @@ export function createRequestHandler({ config, db, wsHub }) {
 
       // GET /api/info
       if (method === 'GET' && pathname === '/api/info') {
-        const { unread_count } = db.listMessages({ limit: 1 });
+        const { unread_count } = db.listMessages({ userId, limit: 1 });
         return sendJson(res, 200, {
           ok: true,
           base_url: baseUrl,
-          ws_clients: wsHub.getClientCount(),
-          connected_devices: wsHub.listClients(),
+          ws_clients: wsHub.getClientCount(userId),
+          connected_devices: wsHub.listClients(userId),
           unread_count,
+          user: {
+            id: authUser.id,
+            username: authUser.username,
+            display_name: authUser.display_name,
+            role: authUser.role
+          },
           server_time: Date.now()
         });
       }
 
-      // GET /api/app/services — optional private server-side config for Komari & OpenList integration
-      if (method === 'GET' && pathname === '/api/app/services') {
-        const svcPath = path.join(config.dataDir, 'services.json');
-        let svc = {};
-        if (fs.existsSync(svcPath)) {
+      // GET / PATCH /api/me — per-user profile and server-persisted settings
+      if (pathname === '/api/me') {
+        if (method === 'GET') {
+          const mergedServices = resolveUserServices(authUser, config);
+          const userChannels = db.listChannels(userId);
+          return sendJson(res, 200, {
+            ok: true,
+            data: {
+              ...authUser,
+              settings: {
+                ...authUser.settings,
+                ...mergedServices
+              },
+              default_channel: userChannels[0] ? attachChannelUrls(userChannels[0], baseUrl) : null
+            }
+          });
+        }
+        if (method === 'PATCH' || method === 'PUT') {
           try {
-            svc = JSON.parse(fs.readFileSync(svcPath, 'utf8')) || {};
-          } catch {
-            svc = {};
+            const settingsPatch = bodyJson.settings && typeof bodyJson.settings === 'object'
+              ? { ...bodyJson.settings }
+              : {};
+            for (const key of ['komari_url', 'openlist_url', 'openlist_username', 'openlist_password', 'channel_prefs']) {
+              if (bodyJson[key] !== undefined) settingsPatch[key] = bodyJson[key];
+            }
+            const updated = db.updateUserProfile(userId, {
+              displayName: bodyJson.display_name ?? bodyJson.displayName,
+              currentPassword: bodyJson.current_password ?? bodyJson.currentPassword,
+              newPassword: bodyJson.new_password ?? bodyJson.newPassword,
+              settings: Object.keys(settingsPatch).length > 0 ? settingsPatch : undefined
+            });
+            const mergedServices = resolveUserServices(updated, config);
+            return sendJson(res, 200, {
+              ok: true,
+              data: {
+                ...updated,
+                settings: {
+                  ...updated.settings,
+                  ...mergedServices
+                }
+              }
+            });
+          } catch (err) {
+            if (err.message === 'INVALID_CURRENT_PASSWORD') {
+              return sendJson(res, 400, { ok: false, error: '当前密码不正确' });
+            }
+            if (err.message === 'PASSWORD_TOO_SHORT') {
+              return sendJson(res, 400, { ok: false, error: '新密码长度至少 6 位' });
+            }
+            return sendJson(res, 400, { ok: false, error: '更新用户信息失败' });
           }
         }
-        return sendJson(res, 200, {
-          ok: true,
-          data: {
-            komari_url: String(svc.komari_url || ''),
-            openlist_url: String(svc.openlist_url || ''),
-            openlist_username: String(svc.openlist_username || ''),
-            openlist_password: String(svc.openlist_password || '')
-          }
-        });
       }
 
-      // POST /api/app/notify — push real-time OTA update signal (+ optional webhook notice for older clients)
+      if (method === 'POST' && pathname === '/api/me/rotate-token') {
+        try {
+          const updated = db.rotateUserToken(userId);
+          return sendJson(res, 200, { ok: true, token: updated.api_token, data: updated });
+        } catch (err) {
+          if (err.message === 'ADMIN_TOKEN_MANAGED_BY_ENV') {
+            return sendJson(res, 400, { ok: false, error: '管理员主 Token 由服务器配置管理，无法在此重置' });
+          }
+          return sendJson(res, 400, { ok: false, error: '重置 Token 失败' });
+        }
+      }
+
+      // Admin user directory (admin only)
+      if (method === 'GET' && pathname === '/api/admin/users') {
+        if (authUser.role !== 'admin') {
+          return sendJson(res, 403, { ok: false, error: 'Forbidden: admin access required' });
+        }
+        return sendJson(res, 200, { ok: true, items: db.listUsersSummary() });
+      }
+
+      // GET / PUT /api/app/services — per-user Komari & OpenList settings saved on server
+      if (pathname === '/api/app/services') {
+        if (method === 'GET') {
+          return sendJson(res, 200, {
+            ok: true,
+            data: resolveUserServices(authUser, config)
+          });
+        }
+        if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+          const updated = db.updateUserProfile(userId, {
+            settings: {
+              komari_url: bodyJson.komari_url,
+              openlist_url: bodyJson.openlist_url,
+              openlist_username: bodyJson.openlist_username,
+              openlist_password: bodyJson.openlist_password
+            }
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            data: resolveUserServices(updated, config)
+          });
+        }
+      }
+
+      // POST /api/app/notify — admin-only OTA update push
       if (method === 'POST' && pathname === '/api/app/notify') {
+        if (authUser.role !== 'admin') {
+          return sendJson(res, 403, { ok: false, error: 'Forbidden: admin access required' });
+        }
         const release = loadLatestRelease(baseUrl);
         if (!release) {
           return sendJson(res, 404, { ok: false, error: 'No app release published yet' });
@@ -389,8 +580,8 @@ export function createRequestHandler({ config, db, wsHub }) {
 
         let noticeId = null;
         if (bodyJson.push_webhook !== false) {
-          const channels = db.listChannels();
-          const targetCh = (bodyJson.channel_id && db.getChannel(bodyJson.channel_id)) || channels[0] || null;
+          const channels = db.listChannels(userId);
+          const targetCh = (bodyJson.channel_id && db.getChannel(bodyJson.channel_id, userId)) || channels[0] || null;
           const title = bodyJson.title || `瑞通知有新版本 v${release.version_name}`;
           const sizeMb = (release.size / (1024 * 1024)).toFixed(2);
           const bodyText = [
@@ -399,6 +590,7 @@ export function createRequestHandler({ config, db, wsHub }) {
             '点击下方「打开链接」直接下载安装（升级后支持应用内自动检查与一键更新）。'
           ].join('\n');
           const saved = db.createMessage({
+            user_id: userId,
             channel_id: targetCh ? targetCh.id : null,
             channel_name: targetCh ? targetCh.name : '瑞通知更新',
             method: 'POST',
@@ -413,7 +605,7 @@ export function createRequestHandler({ config, db, wsHub }) {
             copy_text: ''
           });
           noticeId = saved.id;
-          wsHub.broadcast({ type: 'webhook', data: saved });
+          wsHub.sendToUser(userId, { type: 'webhook', data: saved });
         }
 
         return sendJson(res, 200, {
@@ -424,12 +616,9 @@ export function createRequestHandler({ config, db, wsHub }) {
         });
       }
 
-      // ---- Channels ----
+      // ---- Channels (strictly scoped to userId) ----
       if (method === 'GET' && pathname === '/api/channels') {
-        const channels = db.listChannels().map((ch) => ({
-          ...ch,
-          webhook_url: `${baseUrl}/hook/${ch.channel_key}`
-        }));
+        const channels = db.listChannels(userId).map((ch) => attachChannelUrls(ch, baseUrl));
         return sendJson(res, 200, { ok: true, items: channels });
       }
 
@@ -437,36 +626,36 @@ export function createRequestHandler({ config, db, wsHub }) {
         if (!bodyJson.name || !String(bodyJson.name).trim()) {
           return sendJson(res, 400, { ok: false, error: 'Channel name is required' });
         }
-        const ch = db.createChannel(bodyJson);
+        const ch = db.createChannel(bodyJson, userId);
         return sendJson(res, 201, {
           ok: true,
-          data: { ...ch, webhook_url: `${baseUrl}/hook/${ch.channel_key}` }
+          data: attachChannelUrls(ch, baseUrl)
         });
       }
 
       const channelRotateMatch = pathname.match(/^\/api\/channels\/([^/]+)\/rotate$/);
       if (method === 'POST' && channelRotateMatch) {
-        const updated = db.rotateChannelKey(channelRotateMatch[1]);
+        const updated = db.rotateChannelKey(channelRotateMatch[1], userId);
         if (!updated) return sendJson(res, 404, { ok: false, error: 'Channel not found' });
         return sendJson(res, 200, {
           ok: true,
-          data: { ...updated, webhook_url: `${baseUrl}/hook/${updated.channel_key}` }
+          data: attachChannelUrls(updated, baseUrl)
         });
       }
 
       const channelTestMatch = pathname.match(/^\/api\/channels\/([^/]+)\/test$/);
       if (method === 'POST' && channelTestMatch) {
-        const channel = db.getChannel(channelTestMatch[1]);
+        const channel = db.getChannel(channelTestMatch[1], userId);
         if (!channel) return sendJson(res, 404, { ok: false, error: 'Channel not found' });
 
         const samplePayload = bodyJson.payload || {
           title: bodyJson.title || `测试推送 - ${channel.name}`,
-          body: bodyJson.body || '这是一条来自 HookBell 的测试 Webhook，您的登录验证码为 849201，5分钟内有效。',
+          body: bodyJson.body || '这是一条来自 瑞通知 的测试 Webhook，您的登录验证码为 849201，5分钟内有效。',
           priority: bodyJson.priority || channel.default_priority || 'high',
           url: bodyJson.url || baseUrl
         };
         const rawBody = typeof samplePayload === 'string' ? samplePayload : JSON.stringify(samplePayload, null, 2);
-        const template = channel.template_id ? db.getTemplate(channel.template_id) : null;
+        const template = channel.template_id ? db.getTemplate(channel.template_id, userId) : null;
         const parsed = applyWebhookTemplate({
           channel,
           template,
@@ -476,6 +665,7 @@ export function createRequestHandler({ config, db, wsHub }) {
         });
 
         const saved = db.createMessage({
+          user_id: userId,
           channel_id: channel.id,
           channel_name: channel.name,
           method: 'POST',
@@ -486,7 +676,7 @@ export function createRequestHandler({ config, db, wsHub }) {
           ...parsed
         });
 
-        wsHub.broadcast({ type: 'webhook', data: saved });
+        wsHub.sendToUser(userId, { type: 'webhook', data: saved });
         return sendJson(res, 200, { ok: true, data: saved });
       }
 
@@ -494,23 +684,24 @@ export function createRequestHandler({ config, db, wsHub }) {
       if (channelIdMatch) {
         const id = channelIdMatch[1];
         if (method === 'PATCH' || method === 'PUT') {
-          const updated = db.updateChannel(id, bodyJson);
+          const updated = db.updateChannel(id, bodyJson, userId);
           if (!updated) return sendJson(res, 404, { ok: false, error: 'Channel not found' });
           return sendJson(res, 200, {
             ok: true,
-            data: { ...updated, webhook_url: `${baseUrl}/hook/${updated.channel_key}` }
+            data: attachChannelUrls(updated, baseUrl)
           });
         }
         if (method === 'DELETE') {
-          const deleted = db.deleteChannel(id);
+          const deleted = db.deleteChannel(id, userId);
           if (!deleted) return sendJson(res, 404, { ok: false, error: 'Channel not found' });
           return sendJson(res, 200, { ok: true });
         }
       }
 
-      // ---- Messages ----
+      // ---- Messages (strictly scoped to userId) ----
       if (method === 'GET' && pathname === '/api/messages') {
         const result = db.listMessages({
+          userId,
           channelId: url.searchParams.get('channelId') || undefined,
           search: url.searchParams.get('search') || undefined,
           priority: url.searchParams.get('priority') || undefined,
@@ -522,18 +713,18 @@ export function createRequestHandler({ config, db, wsHub }) {
       }
 
       if (method === 'POST' && pathname === '/api/messages/read-all') {
-        db.markAllRead(bodyJson.channel_id || null);
+        db.markAllRead(bodyJson.channel_id || null, userId);
         return sendJson(res, 200, { ok: true });
       }
 
       if (method === 'DELETE' && pathname === '/api/messages') {
-        db.clearMessages(url.searchParams.get('channelId') || null);
+        db.clearMessages(url.searchParams.get('channelId') || null, userId);
         return sendJson(res, 200, { ok: true });
       }
 
       const msgReadMatch = pathname.match(/^\/api\/messages\/(\d+)\/read$/);
       if (method === 'POST' && msgReadMatch) {
-        const ok = db.markMessageRead(Number(msgReadMatch[1]), bodyJson.is_read !== false);
+        const ok = db.markMessageRead(Number(msgReadMatch[1]), bodyJson.is_read !== false, userId);
         if (!ok) return sendJson(res, 404, { ok: false, error: 'Message not found' });
         return sendJson(res, 200, { ok: true });
       }
@@ -542,20 +733,20 @@ export function createRequestHandler({ config, db, wsHub }) {
       if (msgIdMatch) {
         const id = Number(msgIdMatch[1]);
         if (method === 'GET') {
-          const msg = db.getMessage(id);
+          const msg = db.getMessage(id, userId);
           if (!msg) return sendJson(res, 404, { ok: false, error: 'Message not found' });
           return sendJson(res, 200, { ok: true, data: msg });
         }
         if (method === 'DELETE') {
-          const ok = db.deleteMessage(id);
+          const ok = db.deleteMessage(id, userId);
           if (!ok) return sendJson(res, 404, { ok: false, error: 'Message not found' });
           return sendJson(res, 200, { ok: true });
         }
       }
 
-      // ---- Templates ----
+      // ---- Templates (global built-ins + user's own custom templates) ----
       if (method === 'GET' && pathname === '/api/templates') {
-        return sendJson(res, 200, { ok: true, items: db.listTemplates() });
+        return sendJson(res, 200, { ok: true, items: db.listTemplates(userId) });
       }
 
       if (method === 'POST' && pathname === '/api/templates/preview') {
@@ -577,7 +768,7 @@ export function createRequestHandler({ config, db, wsHub }) {
         if (!bodyJson.name || !String(bodyJson.name).trim()) {
           return sendJson(res, 400, { ok: false, error: 'Template name is required' });
         }
-        const tpl = db.createTemplate(bodyJson);
+        const tpl = db.createTemplate(bodyJson, userId);
         return sendJson(res, 201, { ok: true, data: tpl });
       }
 
@@ -585,12 +776,12 @@ export function createRequestHandler({ config, db, wsHub }) {
       if (tplIdMatch) {
         const id = tplIdMatch[1];
         if (method === 'PATCH' || method === 'PUT') {
-          const updated = db.updateTemplate(id, bodyJson);
+          const updated = db.updateTemplate(id, bodyJson, userId);
           if (!updated) return sendJson(res, 404, { ok: false, error: 'Template not found' });
           return sendJson(res, 200, { ok: true, data: updated });
         }
         if (method === 'DELETE') {
-          const deleted = db.deleteTemplate(id);
+          const deleted = db.deleteTemplate(id, userId);
           if (!deleted) {
             return sendJson(res, 400, { ok: false, error: 'Template not found or built-in template cannot be deleted' });
           }

@@ -324,7 +324,8 @@ fun IosLabeledInputRow(
     onValueChange: (String) -> Unit,
     placeholder: String,
     labelWidth: Dp = 76.dp,
-    singleLine: Boolean = true
+    singleLine: Boolean = true,
+    isPassword: Boolean = false
 ) {
     val ios = IosColors
     Row(
@@ -353,6 +354,11 @@ fun IosLabeledInputRow(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = singleLine,
+                visualTransformation = if (isPassword) {
+                    androidx.compose.ui.text.input.PasswordVisualTransformation()
+                } else {
+                    androidx.compose.ui.text.input.VisualTransformation.None
+                },
                 textStyle = TextStyle(
                     color = ios.label,
                     fontSize = 15.sp

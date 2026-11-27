@@ -375,13 +375,27 @@ fun HookBellScreen(viewModel: MainViewModel) {
                 }
                 else -> SettingsScreen(
                     uiState = uiState,
+                    onLogin = { url, user, pass, dev ->
+                        viewModel.loginWithAccount(url, user, pass, dev) {
+                            selectedTab = 0
+                        }
+                    },
+                    onRegister = { url, user, pass, display, dev ->
+                        viewModel.registerAccount(url, user, pass, display, dev) {
+                            selectedTab = 3
+                        }
+                    },
+                    onLogout = { viewModel.logoutAccount() },
+                    onUpdateProfile = { display, curP, newP ->
+                        viewModel.updateUserProfile(display, curP, newP)
+                    },
                     onSaveAndConnect = { url, tk, dev, bg ->
                         viewModel.saveAndConnect(url, tk, dev, bg)
                     },
                     onSaveExternalServices = { komari, olUrl, olUser, olPass ->
                         viewModel.saveExternalServices(komari, olUrl, olUser, olPass)
                     },
-                    onSyncExternalServices = { viewModel.syncIntegratedServicesIfNeeded(force = true) },
+                    onSyncExternalServices = { viewModel.syncUserProfileFromServer(forceServices = true) },
                     onToggleBackground = { viewModel.toggleBackgroundService(it) },
                     onCheckUpdate = { viewModel.openUpdateDialog() }
                 )

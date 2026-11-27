@@ -136,15 +136,52 @@ fun ChannelsScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(ios.groupedBackground)
-                                .clickable { copyToClipboard(context, ch.webhookUrl, "Webhook URL 已复制") }
+                                .clickable { copyToClipboard(context, ch.webhookUrl, "专属 Webhook URL 已复制") }
                                 .padding(horizontal = 11.dp, vertical = 9.dp)
                         ) {
-                            Text(
-                                text = ch.webhookUrl,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                                color = ios.label
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "专属 Webhook 链接（点击复制）",
+                                    fontSize = 11.sp,
+                                    color = ios.secondaryLabel
+                                )
+                                Text(
+                                    text = ch.webhookUrl,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    color = ios.label
+                                )
+                            }
+                        }
+                        val scUrl = ch.serverChanUrl.ifBlank {
+                            if (ch.channelKey.isNotBlank() && uiState.config.serverUrl.isNotBlank()) {
+                                "${uiState.config.normalizedBaseUrl()}/${ch.channelKey}.send"
+                            } else ""
+                        }
+                        if (scUrl.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(ios.groupedBackground)
+                                    .clickable { copyToClipboard(context, scUrl, "专属 Server酱 链接已复制") }
+                                    .padding(horizontal = 11.dp, vertical = 8.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Server酱 兼容链接（点击复制）",
+                                        fontSize = 11.sp,
+                                        color = ios.secondaryLabel
+                                    )
+                                    Text(
+                                        text = scUrl,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = ios.blue
+                                    )
+                                }
+                            }
                         }
                     }
 

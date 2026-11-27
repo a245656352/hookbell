@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
+export const ADMIN_USER_ID = 'usr_admin';
+
 const BUILTIN_TEMPLATES = [
   {
     id: 'tpl_smart_default',
@@ -80,16 +82,50 @@ function generateChannelKey() {
   return 'hk_' + crypto.randomBytes(12).toString('hex');
 }
 
+function generateUserToken() {
+  return 'hbu_' + crypto.randomBytes(18).toString('hex');
+}
+
 function generateId(prefix) {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
 }
 
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPassword(password, storedHash) {
+  if (!storedHash || !String(storedHash).startsWith('scrypt$')) return false;
+  const parts = String(storedHash).split('$');
+  if (parts.length !== 3) return false;
+  const [, salt, expectedHex] = parts;
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function parseJsonSafe(str, fallback = {}) {
+  try {
+    const parsed = JSON.parse(str || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export class HookBellDb {
-  constructor(dbPath) {
+  constructor(dbPath, { adminToken = '' } = {}) {
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.initSchema();
+    this.migrateSchema();
+    if (adminToken) {
+      this.ensureAdminUser(adminToken);
+    }
     this.seedDefaults();
   }
 
@@ -97,10 +133,28 @@ export class HookBellDb {
     this.db.close();
   }
 
+  hasColumn(table, column) {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
+    return cols.some((c) => c.name === column);
+  }
+
   initSchema() {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        display_name TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL,
+        api_token TEXT UNIQUE NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS templates (
         id TEXT PRIMARY KEY,
+        user_id TEXT DEFAULT NULL,
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         title_template TEXT NOT NULL DEFAULT '',
@@ -116,6 +170,7 @@ export class HookBellDb {
 
       CREATE TABLE IF NOT EXISTS channels (
         id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL DEFAULT '${ADMIN_USER_ID}',
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         channel_key TEXT UNIQUE NOT NULL,
@@ -130,6 +185,7 @@ export class HookBellDb {
 
       CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL DEFAULT '${ADMIN_USER_ID}',
         channel_id TEXT,
         channel_name TEXT NOT NULL,
         method TEXT NOT NULL DEFAULT 'POST',
@@ -151,12 +207,47 @@ export class HookBellDb {
     `);
   }
 
+  migrateSchema() {
+    if (!this.hasColumn('channels', 'user_id')) {
+      this.db.exec(`ALTER TABLE channels ADD COLUMN user_id TEXT NOT NULL DEFAULT '${ADMIN_USER_ID}';`);
+    }
+    if (!this.hasColumn('messages', 'user_id')) {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN user_id TEXT NOT NULL DEFAULT '${ADMIN_USER_ID}';`);
+    }
+    if (!this.hasColumn('templates', 'user_id')) {
+      this.db.exec('ALTER TABLE templates ADD COLUMN user_id TEXT DEFAULT NULL;');
+      this.db.prepare(`UPDATE templates SET user_id = ? WHERE is_builtin = 0 AND user_id IS NULL`).run(ADMIN_USER_ID);
+    }
+
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_channels_user_id ON channels(user_id);
+      CREATE INDEX IF NOT EXISTS idx_messages_user_id_id ON messages(user_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_templates_user_id ON templates(user_id);
+      CREATE INDEX IF NOT EXISTS idx_users_token ON users(api_token);
+    `);
+  }
+
+  ensureAdminUser(adminToken) {
+    if (!adminToken) return null;
+    const existing = this.db.prepare('SELECT * FROM users WHERE id = ?').get(ADMIN_USER_ID);
+    const now = Date.now();
+    if (!existing) {
+      this.db.prepare(`
+        INSERT INTO users (id, username, display_name, password_hash, api_token, role, settings_json, created_at, updated_at)
+        VALUES (?, 'admin', '管理员', ?, ?, 'admin', '{}', ?, ?)
+      `).run(ADMIN_USER_ID, hashPassword(adminToken), adminToken, now, now);
+    } else if (existing.api_token !== adminToken) {
+      this.db.prepare('UPDATE users SET api_token = ?, updated_at = ? WHERE id = ?').run(adminToken, now, ADMIN_USER_ID);
+    }
+    return this.getUserById(ADMIN_USER_ID);
+  }
+
   seedDefaults() {
     const now = Date.now();
     const insertTpl = this.db.prepare(`
       INSERT OR IGNORE INTO templates
-      (id, name, description, title_template, body_template, priority_template, url_template, copy_template, copy_regex, is_builtin, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, user_id, name, description, title_template, body_template, priority_template, url_template, copy_template, copy_regex, is_builtin, created_at, updated_at)
+      VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const tpl of BUILTIN_TEMPLATES) {
@@ -176,37 +267,203 @@ export class HookBellDb {
       );
     }
 
-    const channelCount = this.db.prepare('SELECT COUNT(*) as c FROM channels').get().c;
-    if (channelCount === 0) {
+    const adminChannelCount = this.db
+      .prepare('SELECT COUNT(*) as c FROM channels WHERE user_id = ?')
+      .get(ADMIN_USER_ID).c;
+    if (adminChannelCount === 0) {
       this.createChannel({
         name: '默认通知通道',
         description: '开箱即用的默认 Webhook 接收通道',
         default_priority: 'normal',
         template_id: 'tpl_smart_default'
-      });
+      }, ADMIN_USER_ID);
     }
+  }
+
+  // ---- Users ----
+
+  formatUser(row, { includeToken = false } = {}) {
+    if (!row) return null;
+    const settings = parseJsonSafe(row.settings_json, {});
+    const out = {
+      id: row.id,
+      username: row.username,
+      display_name: row.display_name || row.username,
+      role: row.role || 'user',
+      settings: {
+        komari_url: String(settings.komari_url || ''),
+        openlist_url: String(settings.openlist_url || ''),
+        openlist_username: String(settings.openlist_username || ''),
+        openlist_password: String(settings.openlist_password || ''),
+        channel_prefs: settings.channel_prefs && typeof settings.channel_prefs === 'object' ? settings.channel_prefs : {}
+      },
+      created_at: row.created_at,
+      updated_at: row.updated_at
+    };
+    if (includeToken) {
+      out.api_token = row.api_token;
+    }
+    return out;
+  }
+
+  getUserById(id, opts = {}) {
+    if (!id) return null;
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    return this.formatUser(row, opts);
+  }
+
+  getUserByUsername(username, opts = {}) {
+    if (!username) return null;
+    const row = this.db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(String(username).trim());
+    return this.formatUser(row, opts);
+  }
+
+  getUserByToken(token, opts = {}) {
+    if (!token) return null;
+    const row = this.db.prepare('SELECT * FROM users WHERE api_token = ?').get(String(token).trim());
+    return this.formatUser(row, opts);
+  }
+
+  createUser({ username, password, displayName = '', role = 'user' }) {
+    const cleanUsername = String(username || '').trim();
+    if (!/^[A-Za-z0-9_.-]{3,32}$/.test(cleanUsername)) {
+      throw new Error('USERNAME_INVALID');
+    }
+    if (String(password || '').length < 6) {
+      throw new Error('PASSWORD_TOO_SHORT');
+    }
+    if (this.getUserByUsername(cleanUsername)) {
+      throw new Error('USERNAME_EXISTS');
+    }
+
+    const now = Date.now();
+    const id = generateId('usr');
+    const apiToken = generateUserToken();
+    const cleanDisplay = String(displayName || '').trim() || cleanUsername;
+    const pwHash = hashPassword(password);
+
+    this.db.prepare(`
+      INSERT INTO users (id, username, display_name, password_hash, api_token, role, settings_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?)
+    `).run(id, cleanUsername, cleanDisplay, pwHash, apiToken, role === 'admin' ? 'admin' : 'user', now, now);
+
+    // Every new user automatically receives their own personal Webhook + ServerChan channel
+    const defaultChannel = this.createChannel({
+      name: '默认通知通道',
+      description: `${cleanDisplay} 的专属 Webhook / Server酱 推送通道`,
+      default_priority: 'normal',
+      template_id: 'tpl_smart_default'
+    }, id);
+
+    return {
+      user: this.getUserById(id, { includeToken: true }),
+      defaultChannel
+    };
+  }
+
+  authenticateUser(username, password) {
+    const cleanUsername = String(username || '').trim();
+    if (!cleanUsername || !password) return null;
+    const row = this.db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(cleanUsername);
+    if (!row) return null;
+    if (!verifyPassword(password, row.password_hash)) return null;
+    return this.formatUser(row, { includeToken: true });
+  }
+
+  updateUserProfile(userId, { displayName, currentPassword, newPassword, settings } = {}) {
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!row) return null;
+    const now = Date.now();
+
+    let nextDisplay = row.display_name;
+    if (displayName !== undefined) {
+      const trimmed = String(displayName).trim();
+      if (trimmed) nextDisplay = trimmed.slice(0, 48);
+    }
+
+    let nextPasswordHash = row.password_hash;
+    if (newPassword !== undefined && String(newPassword).length > 0) {
+      if (!currentPassword || !verifyPassword(currentPassword, row.password_hash)) {
+        throw new Error('INVALID_CURRENT_PASSWORD');
+      }
+      if (String(newPassword).length < 6) {
+        throw new Error('PASSWORD_TOO_SHORT');
+      }
+      nextPasswordHash = hashPassword(newPassword);
+    }
+
+    const currentSettings = parseJsonSafe(row.settings_json, {});
+    let nextSettings = currentSettings;
+    if (settings && typeof settings === 'object') {
+      nextSettings = { ...currentSettings };
+      if (settings.komari_url !== undefined) nextSettings.komari_url = String(settings.komari_url || '').trim();
+      if (settings.openlist_url !== undefined) nextSettings.openlist_url = String(settings.openlist_url || '').trim();
+      if (settings.openlist_username !== undefined) nextSettings.openlist_username = String(settings.openlist_username || '').trim();
+      if (settings.openlist_password !== undefined) nextSettings.openlist_password = String(settings.openlist_password || '');
+      if (settings.channel_prefs !== undefined && settings.channel_prefs && typeof settings.channel_prefs === 'object') {
+        nextSettings.channel_prefs = settings.channel_prefs;
+      }
+    }
+
+    this.db.prepare(`
+      UPDATE users
+      SET display_name = ?, password_hash = ?, settings_json = ?, updated_at = ?
+      WHERE id = ?
+    `).run(nextDisplay, nextPasswordHash, JSON.stringify(nextSettings), now, userId);
+
+    return this.getUserById(userId, { includeToken: true });
+  }
+
+  rotateUserToken(userId) {
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!row) return null;
+    if (userId === ADMIN_USER_ID) {
+      throw new Error('ADMIN_TOKEN_MANAGED_BY_ENV');
+    }
+    const newToken = generateUserToken();
+    this.db.prepare('UPDATE users SET api_token = ?, updated_at = ? WHERE id = ?').run(newToken, Date.now(), userId);
+    return this.getUserById(userId, { includeToken: true });
+  }
+
+  listUsersSummary() {
+    const rows = this.db.prepare(`
+      SELECT u.id, u.username, u.display_name, u.role, u.created_at,
+        (SELECT COUNT(*) FROM channels c WHERE c.user_id = u.id) as channel_count,
+        (SELECT COUNT(*) FROM messages m WHERE m.user_id = u.id) as message_count
+      FROM users u
+      ORDER BY u.created_at ASC
+    `).all();
+    return rows;
   }
 
   // ---- Templates ----
 
-  listTemplates() {
-    return this.db.prepare('SELECT * FROM templates ORDER BY is_builtin DESC, updated_at DESC').all();
+  listTemplates(userId = ADMIN_USER_ID) {
+    return this.db
+      .prepare('SELECT * FROM templates WHERE is_builtin = 1 OR user_id = ? ORDER BY is_builtin DESC, updated_at DESC')
+      .all(userId);
   }
 
-  getTemplate(id) {
+  getTemplate(id, userId = null) {
     if (!id) return null;
+    if (userId) {
+      return this.db
+        .prepare('SELECT * FROM templates WHERE id = ? AND (is_builtin = 1 OR user_id = ?)')
+        .get(id, userId) || null;
+    }
     return this.db.prepare('SELECT * FROM templates WHERE id = ?').get(id) || null;
   }
 
-  createTemplate(input) {
+  createTemplate(input, userId = ADMIN_USER_ID) {
     const now = Date.now();
     const id = generateId('tpl');
     this.db.prepare(`
       INSERT INTO templates
-      (id, name, description, title_template, body_template, priority_template, url_template, copy_template, copy_regex, is_builtin, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      (id, user_id, name, description, title_template, body_template, priority_template, url_template, copy_template, copy_regex, is_builtin, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
     `).run(
       id,
+      userId,
       String(input.name || '未命名模板').trim(),
       String(input.description || '').trim(),
       String(input.title_template || ''),
@@ -218,18 +475,18 @@ export class HookBellDb {
       now,
       now
     );
-    return this.getTemplate(id);
+    return this.getTemplate(id, userId);
   }
 
-  updateTemplate(id, input) {
-    const existing = this.getTemplate(id);
-    if (!existing) return null;
+  updateTemplate(id, input, userId = ADMIN_USER_ID) {
+    const existing = this.getTemplate(id, userId);
+    if (!existing || existing.is_builtin || existing.user_id !== userId) return null;
     const now = Date.now();
     this.db.prepare(`
       UPDATE templates
       SET name = ?, description = ?, title_template = ?, body_template = ?,
           priority_template = ?, url_template = ?, copy_template = ?, copy_regex = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND user_id = ?
     `).run(
       input.name !== undefined ? String(input.name).trim() : existing.name,
       input.description !== undefined ? String(input.description).trim() : existing.description,
@@ -240,38 +497,47 @@ export class HookBellDb {
       input.copy_template !== undefined ? String(input.copy_template) : existing.copy_template,
       input.copy_regex !== undefined ? String(input.copy_regex) : existing.copy_regex,
       now,
-      id
+      id,
+      userId
     );
-    return this.getTemplate(id);
+    return this.getTemplate(id, userId);
   }
 
-  deleteTemplate(id) {
-    const existing = this.getTemplate(id);
-    if (!existing || existing.is_builtin) return false;
-    this.db.prepare('DELETE FROM templates WHERE id = ?').run(id);
+  deleteTemplate(id, userId = ADMIN_USER_ID) {
+    const existing = this.getTemplate(id, userId);
+    if (!existing || existing.is_builtin || existing.user_id !== userId) return false;
+    this.db.prepare('DELETE FROM templates WHERE id = ? AND user_id = ?').run(id, userId);
     return true;
   }
 
   // ---- Channels ----
 
-  listChannels() {
+  listChannels(userId = ADMIN_USER_ID) {
     const rows = this.db.prepare(`
       SELECT c.*, t.name as template_name,
-        (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id) as message_count
+        (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.user_id = c.user_id) as message_count
       FROM channels c
       LEFT JOIN templates t ON t.id = c.template_id
+      WHERE c.user_id = ?
       ORDER BY c.created_at DESC
-    `).all();
+    `).all(userId);
     return rows.map((r) => ({ ...r, enabled: Boolean(r.enabled) }));
   }
 
-  getChannel(id) {
-    const row = this.db.prepare(`
-      SELECT c.*, t.name as template_name
-      FROM channels c
-      LEFT JOIN templates t ON t.id = c.template_id
-      WHERE c.id = ?
-    `).get(id);
+  getChannel(id, userId = null) {
+    const row = userId
+      ? this.db.prepare(`
+          SELECT c.*, t.name as template_name
+          FROM channels c
+          LEFT JOIN templates t ON t.id = c.template_id
+          WHERE c.id = ? AND c.user_id = ?
+        `).get(id, userId)
+      : this.db.prepare(`
+          SELECT c.*, t.name as template_name
+          FROM channels c
+          LEFT JOIN templates t ON t.id = c.template_id
+          WHERE c.id = ?
+        `).get(id);
     return row ? { ...row, enabled: Boolean(row.enabled) } : null;
   }
 
@@ -280,20 +546,24 @@ export class HookBellDb {
     return row ? { ...row, enabled: Boolean(row.enabled) } : null;
   }
 
-  createChannel(input) {
+  createChannel(input, userId = ADMIN_USER_ID) {
     const now = Date.now();
     const id = generateId('ch');
     const channelKey = generateChannelKey();
     const validPriorities = new Set(['urgent', 'high', 'normal', 'low']);
     const defaultPriority = validPriorities.has(input.default_priority) ? input.default_priority : 'normal';
-    const templateId = input.template_id || 'tpl_smart_default';
+    let templateId = input.template_id || 'tpl_smart_default';
+    if (templateId && !this.getTemplate(templateId, userId)) {
+      templateId = 'tpl_smart_default';
+    }
 
     this.db.prepare(`
       INSERT INTO channels
-      (id, name, description, channel_key, secret, default_priority, template_id, enabled, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, user_id, name, description, channel_key, secret, default_priority, template_id, enabled, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
+      userId,
       String(input.name || '新通道').trim(),
       String(input.description || '').trim(),
       channelKey,
@@ -304,11 +574,11 @@ export class HookBellDb {
       now,
       now
     );
-    return this.getChannel(id);
+    return this.getChannel(id, userId);
   }
 
-  updateChannel(id, input) {
-    const existing = this.getChannel(id);
+  updateChannel(id, input, userId = ADMIN_USER_ID) {
+    const existing = this.getChannel(id, userId);
     if (!existing) return null;
     const now = Date.now();
     const validPriorities = new Set(['urgent', 'high', 'normal', 'low']);
@@ -317,33 +587,40 @@ export class HookBellDb {
         ? input.default_priority
         : existing.default_priority;
 
+    let templateId = input.template_id !== undefined ? (input.template_id || null) : existing.template_id;
+    if (templateId && !this.getTemplate(templateId, userId)) {
+      templateId = existing.template_id;
+    }
+
     this.db.prepare(`
       UPDATE channels
       SET name = ?, description = ?, secret = ?, default_priority = ?, template_id = ?, enabled = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND user_id = ?
     `).run(
       input.name !== undefined ? String(input.name).trim() : existing.name,
       input.description !== undefined ? String(input.description).trim() : existing.description,
       input.secret !== undefined ? String(input.secret).trim() : existing.secret,
       defaultPriority,
-      input.template_id !== undefined ? (input.template_id || null) : existing.template_id,
+      templateId,
       input.enabled !== undefined ? (input.enabled ? 1 : 0) : (existing.enabled ? 1 : 0),
       now,
-      id
+      id,
+      userId
     );
-    return this.getChannel(id);
+    return this.getChannel(id, userId);
   }
 
-  rotateChannelKey(id) {
-    const existing = this.getChannel(id);
+  rotateChannelKey(id, userId = ADMIN_USER_ID) {
+    const existing = this.getChannel(id, userId);
     if (!existing) return null;
     const newKey = generateChannelKey();
-    this.db.prepare('UPDATE channels SET channel_key = ?, updated_at = ? WHERE id = ?').run(newKey, Date.now(), id);
-    return this.getChannel(id);
+    this.db.prepare('UPDATE channels SET channel_key = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+      .run(newKey, Date.now(), id, userId);
+    return this.getChannel(id, userId);
   }
 
-  deleteChannel(id) {
-    const info = this.db.prepare('DELETE FROM channels WHERE id = ?').run(id);
+  deleteChannel(id, userId = ADMIN_USER_ID) {
+    const info = this.db.prepare('DELETE FROM channels WHERE id = ? AND user_id = ?').run(id, userId);
     return info.changes > 0;
   }
 
@@ -351,12 +628,14 @@ export class HookBellDb {
 
   createMessage(msg) {
     const now = msg.created_at || Date.now();
+    const userId = msg.user_id || ADMIN_USER_ID;
     const result = this.db.prepare(`
       INSERT INTO messages
-      (channel_id, channel_name, method, source_ip, headers_json, query_json, raw_body,
+      (user_id, channel_id, channel_name, method, source_ip, headers_json, query_json, raw_body,
        parsed_title, parsed_body, priority, action_url, copy_text, is_read, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     `).run(
+      userId,
       msg.channel_id || null,
       String(msg.channel_name || ''),
       String(msg.method || 'POST'),
@@ -371,7 +650,7 @@ export class HookBellDb {
       String(msg.copy_text || ''),
       now
     );
-    return this.getMessage(Number(result.lastInsertRowid));
+    return this.getMessage(Number(result.lastInsertRowid), userId);
   }
 
   formatMessage(row) {
@@ -382,6 +661,7 @@ export class HookBellDb {
     try { query = JSON.parse(row.query_json || '{}'); } catch {}
     return {
       id: row.id,
+      user_id: row.user_id || ADMIN_USER_ID,
       channel_id: row.channel_id,
       channel_name: row.channel_name,
       method: row.method,
@@ -399,14 +679,16 @@ export class HookBellDb {
     };
   }
 
-  getMessage(id) {
-    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  getMessage(id, userId = null) {
+    const row = userId
+      ? this.db.prepare('SELECT * FROM messages WHERE id = ? AND user_id = ?').get(id, userId)
+      : this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
     return this.formatMessage(row);
   }
 
-  listMessages({ channelId, search, priority, sinceId, limit = 50, offset = 0 } = {}) {
-    const conditions = [];
-    const params = [];
+  listMessages({ userId = ADMIN_USER_ID, channelId, search, priority, sinceId, limit = 50, offset = 0 } = {}) {
+    const conditions = ['user_id = ?'];
+    const params = [userId];
 
     if (channelId) {
       conditions.push('channel_id = ?');
@@ -426,7 +708,7 @@ export class HookBellDb {
       params.push(like, like, like, like);
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const where = `WHERE ${conditions.join(' AND ')}`;
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
     const safeOffset = Math.max(Number(offset) || 0, 0);
 
@@ -437,36 +719,39 @@ export class HookBellDb {
       .prepare(`SELECT * FROM messages ${where} ORDER BY id ${order} LIMIT ? OFFSET ?`)
       .all(...params, safeLimit, safeOffset);
 
-    const unreadCount = this.db.prepare('SELECT COUNT(*) as c FROM messages WHERE is_read = 0').get().c;
+    const unreadCount = this.db
+      .prepare('SELECT COUNT(*) as c FROM messages WHERE user_id = ? AND is_read = 0')
+      .get(userId).c;
     return {
       items: rows.map((r) => this.formatMessage(r)),
       unread_count: unreadCount
     };
   }
 
-  markMessageRead(id, isRead = true) {
-    const info = this.db.prepare('UPDATE messages SET is_read = ? WHERE id = ?').run(isRead ? 1 : 0, id);
+  markMessageRead(id, isRead = true, userId = ADMIN_USER_ID) {
+    const info = this.db.prepare('UPDATE messages SET is_read = ? WHERE id = ? AND user_id = ?')
+      .run(isRead ? 1 : 0, id, userId);
     return info.changes > 0;
   }
 
-  markAllRead(channelId = null) {
+  markAllRead(channelId = null, userId = ADMIN_USER_ID) {
     if (channelId) {
-      this.db.prepare('UPDATE messages SET is_read = 1 WHERE channel_id = ?').run(channelId);
+      this.db.prepare('UPDATE messages SET is_read = 1 WHERE user_id = ? AND channel_id = ?').run(userId, channelId);
     } else {
-      this.db.prepare('UPDATE messages SET is_read = 1').run();
+      this.db.prepare('UPDATE messages SET is_read = 1 WHERE user_id = ?').run(userId);
     }
   }
 
-  deleteMessage(id) {
-    const info = this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  deleteMessage(id, userId = ADMIN_USER_ID) {
+    const info = this.db.prepare('DELETE FROM messages WHERE id = ? AND user_id = ?').run(id, userId);
     return info.changes > 0;
   }
 
-  clearMessages(channelId = null) {
+  clearMessages(channelId = null, userId = ADMIN_USER_ID) {
     if (channelId) {
-      this.db.prepare('DELETE FROM messages WHERE channel_id = ?').run(channelId);
+      this.db.prepare('DELETE FROM messages WHERE user_id = ? AND channel_id = ?').run(userId, channelId);
     } else {
-      this.db.prepare('DELETE FROM messages').run();
+      this.db.prepare('DELETE FROM messages WHERE user_id = ?').run(userId);
     }
   }
 }

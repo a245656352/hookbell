@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { ADMIN_USER_ID } from './db.js';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -74,13 +75,26 @@ function tryDecodeFrame(buffer) {
 }
 
 export class WsHub {
-  constructor({ adminToken, heartbeatIntervalMs = 25000 }) {
+  constructor({ adminToken, resolveUser = null, heartbeatIntervalMs = 25000 }) {
     this.adminToken = adminToken;
+    this.resolveUser = resolveUser;
     this.clients = new Set();
     this.heartbeatTimer = setInterval(() => this.heartbeat(), heartbeatIntervalMs);
     if (typeof this.heartbeatTimer.unref === 'function') {
       this.heartbeatTimer.unref();
     }
+  }
+
+  authenticateToken(token) {
+    if (!token) return null;
+    if (typeof this.resolveUser === 'function') {
+      const user = this.resolveUser(token);
+      if (user) return user;
+    }
+    if (this.adminToken && token === this.adminToken) {
+      return { id: ADMIN_USER_ID, username: 'admin', role: 'admin' };
+    }
+    return null;
   }
 
   handleUpgrade(req, socket, head) {
@@ -95,7 +109,8 @@ export class WsHub {
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token = url.searchParams.get('token') || bearer || req.headers['x-api-token'] || '';
 
-    if (token !== this.adminToken) {
+    const user = this.authenticateToken(token);
+    if (!user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -126,6 +141,8 @@ export class WsHub {
 
     const client = {
       id: crypto.randomBytes(6).toString('hex'),
+      userId: user.id,
+      username: user.username || 'user',
       device: url.searchParams.get('device') || 'unknown',
       socket,
       alive: true,
@@ -149,7 +166,6 @@ export class WsHub {
           client.buffer = client.buffer.subarray(frame.bytesConsumed);
 
           if (frame.opcode === 0x8) {
-            // Close frame
             try {
               socket.write(encodeFrame(0x8, Buffer.alloc(0)));
             } catch {}
@@ -157,15 +173,12 @@ export class WsHub {
             cleanup();
             return;
           } else if (frame.opcode === 0x9) {
-            // Ping -> Pong
             try {
               socket.write(encodeFrame(0xA, frame.payload));
             } catch {}
           } else if (frame.opcode === 0xA) {
-            // Pong
             client.alive = true;
           } else if (frame.opcode === 0x1) {
-            // Text message (e.g. client JSON ping)
             const text = frame.payload.toString('utf8').trim();
             if (text === 'ping' || text === '{"type":"ping"}') {
               this.sendToClient(client, { type: 'pong', ts: Date.now() });
@@ -181,10 +194,11 @@ export class WsHub {
     socket.on('close', cleanup);
     socket.on('error', cleanup);
 
-    // Send welcome event immediately
     this.sendToClient(client, {
       type: 'connected',
       client_id: client.id,
+      user_id: client.userId,
+      username: client.username,
       ts: Date.now()
     });
   }
@@ -198,6 +212,27 @@ export class WsHub {
       this.clients.delete(client);
       try { client.socket.destroy(); } catch {}
     }
+  }
+
+  sendToUser(userId, payloadObj) {
+    const data = JSON.stringify(payloadObj);
+    const frame = encodeFrame(0x1, Buffer.from(data, 'utf8'));
+    let delivered = 0;
+    for (const client of Array.from(this.clients)) {
+      if (client.socket.destroyed) {
+        this.clients.delete(client);
+        continue;
+      }
+      if (client.userId !== userId) continue;
+      try {
+        client.socket.write(frame);
+        delivered++;
+      } catch {
+        this.clients.delete(client);
+        try { client.socket.destroy(); } catch {}
+      }
+    }
+    return delivered;
   }
 
   broadcast(payloadObj) {
@@ -235,16 +270,28 @@ export class WsHub {
     }
   }
 
-  getClientCount() {
-    return this.clients.size;
+  getClientCount(userId = null) {
+    if (!userId) return this.clients.size;
+    let count = 0;
+    for (const c of this.clients) {
+      if (c.userId === userId) count++;
+    }
+    return count;
   }
 
-  listClients() {
-    return Array.from(this.clients).map((c) => ({
-      id: c.id,
-      device: c.device,
-      connected_at: c.connectedAt
-    }));
+  listClients(userId = null) {
+    const out = [];
+    for (const c of this.clients) {
+      if (userId && c.userId !== userId) continue;
+      out.push({
+        id: c.id,
+        user_id: c.userId,
+        username: c.username,
+        device: c.device,
+        connected_at: c.connectedAt
+      });
+    }
+    return out;
   }
 
   closeAll() {

@@ -146,24 +146,59 @@ export function renderWebUiHtml() {
   <header>
     <div class="brand">
       <span id="wsDot" class="dot"></span>
-      <span>🔔 HookBell</span>
+      <span>🔔 瑞通知</span>
       <span id="wsStatusText" class="muted" style="font-weight:400;">未连接</span>
+      <span id="userPill" class="badge p-normal hidden" style="text-transform:none;"></span>
     </div>
     <div class="tabs">
       <button class="tab-btn active" data-tab="inbox">收件箱 <span id="unreadBadge"></span></button>
-      <button class="tab-btn" data-tab="channels">通道管理</button>
+      <button class="tab-btn" data-tab="channels">专属链接 / 通道</button>
       <button class="tab-btn" data-tab="templates">模板规则</button>
-      <button class="tab-btn" data-tab="connect">手机连接 / Token</button>
+      <button class="tab-btn" data-tab="connect">账号与连接</button>
     </div>
   </header>
 
   <main>
-    <div id="authBanner" class="card">
-      <h3 style="margin-top:0;">🔐 连接到 HookBell 后端</h3>
-      <p class="muted">请输入服务端启动时输出的 <code>ADMIN_TOKEN</code>（保存在浏览器本地 localStorage 中）。</p>
-      <div class="row">
-        <input id="tokenInput" type="password" placeholder="粘贴 hb_... API Token" style="flex:1; min-width:240px;" />
-        <button id="saveTokenBtn">连接控制台</button>
+    <div id="authBanner" class="card" style="max-width:520px;margin:28px auto;">
+      <h3 style="margin-top:0;">🔐 登录或注册 瑞通知</h3>
+      <p class="muted" style="margin-top:-6px;">每个账号拥有独立专属 Webhook / Server酱 推送链接，消息、通道与配置全部保存在服务器。</p>
+      <div class="row" style="margin-bottom:14px;">
+        <button id="authTabLogin" class="tab-btn active" type="button">账号登录</button>
+        <button id="authTabRegister" class="tab-btn" type="button">注册新账号</button>
+        <button id="authTabToken" class="tab-btn" type="button">Token 登录</button>
+      </div>
+      <div id="authPanelLogin">
+        <div style="margin-bottom:10px;">
+          <label>用户名</label>
+          <input id="loginUsername" placeholder="输入用户名" style="width:100%;" />
+        </div>
+        <div style="margin-bottom:12px;">
+          <label>密码</label>
+          <input id="loginPassword" type="password" placeholder="输入密码" style="width:100%;" />
+        </div>
+        <button id="doLoginBtn" style="width:100%;">登录控制台</button>
+      </div>
+      <div id="authPanelRegister" class="hidden">
+        <div style="margin-bottom:10px;">
+          <label>用户名（3~32 位字母/数字/下划线）</label>
+          <input id="regUsername" placeholder="例如：alice" style="width:100%;" />
+        </div>
+        <div style="margin-bottom:10px;">
+          <label>昵称（可选）</label>
+          <input id="regDisplayName" placeholder="显示名称" style="width:100%;" />
+        </div>
+        <div style="margin-bottom:12px;">
+          <label>密码（至少 6 位）</label>
+          <input id="regPassword" type="password" placeholder="设置登录密码" style="width:100%;" />
+        </div>
+        <button id="doRegisterBtn" style="width:100%;">注册并生成专属推送链接</button>
+      </div>
+      <div id="authPanelToken" class="hidden">
+        <div style="margin-bottom:12px;">
+          <label>API Token（兼容管理员主 Token 或个人 Token）</label>
+          <input id="tokenInput" type="password" placeholder="粘贴 hb_... / hbu_... Token" style="width:100%;" />
+        </div>
+        <button id="saveTokenBtn" style="width:100%;">使用 Token 连接</button>
       </div>
     </div>
 
@@ -376,10 +411,16 @@ export function renderWebUiHtml() {
       ]);
       state.channels = chRes.items || [];
       state.templates = tplRes.items || [];
+      const u = info.user || null;
+      const pill = document.getElementById('userPill');
+      if (u && pill) {
+        pill.textContent = (u.display_name || u.username) + ' (@' + u.username + ')' + (u.role === 'admin' ? ' · 管理员' : '');
+        pill.classList.remove('hidden');
+      }
       document.getElementById('connectUrl').textContent = info.base_url || location.origin;
       document.getElementById('connectToken').textContent = state.token;
       document.getElementById('connectedDevicesBox').textContent =
-        '当前在线推送设备数：' + info.ws_clients + ' (' + (info.connected_devices || []).map(d => d.device).join(', ') + ')';
+        '当前账号在线推送设备数：' + info.ws_clients + ' (' + (info.connected_devices || []).map(d => d.device).join(', ') + ')';
 
       renderChannelSelects();
       renderChannels();
@@ -488,13 +529,21 @@ export function renderWebUiHtml() {
               </div>
             </div>
             <div style="margin-top:10px;">
-              <label>Webhook URL</label>
+              <label>专属 Webhook URL</label>
               <div class="row">
                 <div class="mono" style="flex:1;">\${escapeHtml(c.webhook_url)}</div>
                 <button class="secondary" onclick="copyText(\${JSON.stringify(c.webhook_url)}, 'Webhook URL 已复制')">复制 URL</button>
                 <button class="secondary" onclick="copyText(\${JSON.stringify(curlCmd)}, 'curl 命令已复制')">复制 curl</button>
               </div>
             </div>
+            \${c.serverchan_url ? \`
+            <div style="margin-top:8px;">
+              <label>专属 Server酱 兼容 URL</label>
+              <div class="row">
+                <div class="mono" style="flex:1;">\${escapeHtml(c.serverchan_url)}</div>
+                <button class="secondary" onclick="copyText(\${JSON.stringify(c.serverchan_url)}, 'Server酱 URL 已复制')">复制 Server酱</button>
+              </div>
+            </div>\` : ''}
           </div>
         \`;
       }).join('');
@@ -546,17 +595,70 @@ export function renderWebUiHtml() {
       toast('模板已删除');
     };
 
+    function switchAuthPanel(mode) {
+      ['Login', 'Register', 'Token'].forEach(m => {
+        const isMatch = m.toLowerCase() === mode;
+        document.getElementById('authTab' + m).classList.toggle('active', isMatch);
+        document.getElementById('authPanel' + m).classList.toggle('hidden', !isMatch);
+      });
+    }
+    document.getElementById('authTabLogin').onclick = () => switchAuthPanel('login');
+    document.getElementById('authTabRegister').onclick = () => switchAuthPanel('register');
+    document.getElementById('authTabToken').onclick = () => switchAuthPanel('token');
+
+    async function completeAuthWithToken(tk, successText) {
+      state.token = tk;
+      await loadAll();
+      localStorage.setItem('hookbell_token', tk);
+      document.getElementById('authBanner').classList.add('hidden');
+      switchTab('inbox');
+      connectWs();
+      toast(successText);
+    }
+
+    document.getElementById('doLoginBtn').onclick = async () => {
+      const username = document.getElementById('loginUsername').value.trim();
+      const password = document.getElementById('loginPassword').value;
+      if (!username || !password) return toast('请填写用户名和密码');
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.token) throw new Error(data.error || ('HTTP ' + res.status));
+        await completeAuthWithToken(data.token, '登录成功，欢迎回来');
+      } catch (e) {
+        toast('登录失败: ' + e.message);
+      }
+    };
+
+    document.getElementById('doRegisterBtn').onclick = async () => {
+      const username = document.getElementById('regUsername').value.trim();
+      const display_name = document.getElementById('regDisplayName').value.trim();
+      const password = document.getElementById('regPassword').value;
+      if (!username || !password) return toast('请填写用户名和密码');
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, display_name, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.token) throw new Error(data.error || ('HTTP ' + res.status));
+        await completeAuthWithToken(data.token, '注册成功！已为你创建专属推送链接');
+        switchTab('channels');
+      } catch (e) {
+        toast('注册失败: ' + e.message);
+      }
+    };
+
     document.getElementById('saveTokenBtn').onclick = async () => {
       const tk = document.getElementById('tokenInput').value.trim();
       if (!tk) return toast('请输入 Token');
-      state.token = tk;
       try {
-        await loadAll();
-        localStorage.setItem('hookbell_token', tk);
-        document.getElementById('authBanner').classList.add('hidden');
-        switchTab('inbox');
-        connectWs();
-        toast('已成功连接到 HookBell');
+        await completeAuthWithToken(tk, '已成功连接到 瑞通知');
       } catch (e) {
         state.token = '';
         toast('鉴权失败: ' + e.message);

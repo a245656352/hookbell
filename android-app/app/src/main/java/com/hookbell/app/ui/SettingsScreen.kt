@@ -18,29 +18,37 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Color
-import com.hookbell.app.service.AppUpdater
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hookbell.app.service.AppUpdater
 import com.hookbell.app.service.ConnectionState
 import com.hookbell.app.ui.theme.IosColors
 import com.hookbell.app.ui.theme.IosIndigo
@@ -50,6 +58,10 @@ import com.hookbell.app.ui.theme.IosRedLight
 @Composable
 fun SettingsScreen(
     uiState: HookBellUiState,
+    onLogin: (serverUrl: String, username: String, password: String, deviceName: String) -> Unit,
+    onRegister: (serverUrl: String, username: String, password: String, displayName: String, deviceName: String) -> Unit,
+    onLogout: () -> Unit,
+    onUpdateProfile: (displayName: String, currentPassword: String, newPassword: String) -> Unit,
     onSaveAndConnect: (serverUrl: String, apiToken: String, deviceName: String, bgEnabled: Boolean) -> Unit,
     onSaveExternalServices: (komariUrl: String, openListUrl: String, openListUser: String, openListPass: String) -> Unit,
     onSyncExternalServices: () -> Unit,
@@ -66,6 +78,17 @@ fun SettingsScreen(
     var openListUser by remember(uiState.config.openListUsername) { mutableStateOf(uiState.config.openListUsername) }
     var openListPass by remember(uiState.config.openListPassword) { mutableStateOf(uiState.config.openListPassword) }
 
+    // Auth form state (when logged out)
+    var authMode by remember { mutableIntStateOf(0) } // 0: 登录, 1: 注册, 2: Token
+    var authUsername by remember { mutableStateOf("") }
+    var authPassword by remember { mutableStateOf("") }
+    var authDisplayName by remember { mutableStateOf("") }
+
+    // Account management dialogs (when logged in)
+    var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var showManualServerEditor by remember { mutableStateOf(false) }
+
     val statusColor = when (uiState.connectionState) {
         ConnectionState.CONNECTED -> ios.green
         ConnectionState.CONNECTING -> ios.orange
@@ -81,82 +104,334 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Section 1: Live connection status
-        Column {
-            IosSectionHeader("连接状态")
-            IosGroupedCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(statusColor)
+        // Section 0 / 1: Native iOS Account Card OR Login/Register Flow
+        if (!uiState.config.isConfigured) {
+            Column {
+                IosSectionHeader("账号登录 / 注册")
+                IosSegmentedControl(
+                    items = listOf("账号登录", "注册账号", "Token"),
+                    selectedIndex = authMode,
+                    onSelect = { authMode = it }
+                )
+                Spacer(Modifier.height(10.dp))
+                IosGroupedCard {
+                    IosLabeledInputRow(
+                        label = "服务器",
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        placeholder = "http://服务器地址:8787"
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "实时推送连接",
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = ios.label
+                    IosHairlineDivider(startPadding = 16.dp)
+                    when (authMode) {
+                        0 -> {
+                            IosLabeledInputRow(
+                                label = "用户名",
+                                value = authUsername,
+                                onValueChange = { authUsername = it },
+                                placeholder = "输入账号用户名"
+                            )
+                            IosHairlineDivider(startPadding = 16.dp)
+                            IosLabeledInputRow(
+                                label = "密码",
+                                value = authPassword,
+                                onValueChange = { authPassword = it },
+                                placeholder = "输入登录密码",
+                                isPassword = true
+                            )
+                        }
+                        1 -> {
+                            IosLabeledInputRow(
+                                label = "用户名",
+                                value = authUsername,
+                                onValueChange = { authUsername = it },
+                                placeholder = "3~32位字母/数字/下划线"
+                            )
+                            IosHairlineDivider(startPadding = 16.dp)
+                            IosLabeledInputRow(
+                                label = "昵称",
+                                value = authDisplayName,
+                                onValueChange = { authDisplayName = it },
+                                placeholder = "显示名称（可选）"
+                            )
+                            IosHairlineDivider(startPadding = 16.dp)
+                            IosLabeledInputRow(
+                                label = "密码",
+                                value = authPassword,
+                                onValueChange = { authPassword = it },
+                                placeholder = "至少 6 位登录密码",
+                                isPassword = true
+                            )
+                        }
+                        else -> {
+                            IosLabeledInputRow(
+                                label = "Token",
+                                value = apiToken,
+                                onValueChange = { apiToken = it },
+                                placeholder = "hb_... 或 hbu_..."
+                            )
+                        }
+                    }
+                    IosHairlineDivider(startPadding = 16.dp)
+                    IosLabeledInputRow(
+                        label = "设备名",
+                        value = deviceName,
+                        onValueChange = { deviceName = it },
+                        placeholder = "Android Phone"
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                IosPrimaryButton(
+                    text = when {
+                        uiState.isAuthLoading -> "正在处理..."
+                        authMode == 0 -> "登录并同步云端数据"
+                        authMode == 1 -> "注册并生成专属推送链接"
+                        else -> "使用 Token 连接"
+                    },
+                    onClick = {
+                        if (uiState.isAuthLoading) return@IosPrimaryButton
+                        when (authMode) {
+                            0 -> onLogin(serverUrl, authUsername, authPassword, deviceName)
+                            1 -> onRegister(serverUrl, authUsername, authPassword, authDisplayName, deviceName)
+                            else -> onSaveAndConnect(
+                                serverUrl,
+                                apiToken,
+                                deviceName,
+                                uiState.config.backgroundServiceEnabled
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "每个账号独立隔离并自动分配专属 Webhook 与 Server酱 链接，消息与配置均保存在服务器。",
+                    fontSize = 12.sp,
+                    color = ios.secondaryLabel,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+        } else {
+            // Apple ID style Profile Card
+            val displayTitle = uiState.config.displayName.ifBlank {
+                uiState.config.username.ifBlank { "瑞通知账号" }
+            }
+            val initial = displayTitle.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "瑞"
+            val roleLabel = if (uiState.config.userRole == "admin") "管理员" else "用户"
+
+            Column {
+                IosSectionHeader("当前账号")
+                IosGroupedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showEditProfileDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(ios.blue),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initial,
+                                color = Color.White,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.width(13.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = displayTitle,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ios.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (uiState.config.userRole == "admin") ios.orange.copy(alpha = 0.16f)
+                                            else ios.blue.copy(alpha = 0.14f)
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = roleLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (uiState.config.userRole == "admin") ios.orange else ios.blue
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = buildString {
+                                    if (uiState.config.username.isNotBlank()) append("@${uiState.config.username} · ")
+                                    append("数据已保存在服务器")
+                                },
+                                fontSize = 12.5.sp,
+                                color = ios.secondaryLabel
+                            )
+                        }
+                        IosChevron()
+                    }
+
+                    IosHairlineDivider(startPadding = 16.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
                         )
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = uiState.statusDetail,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = ios.label
+                            )
+                            Text(
+                                text = uiState.config.normalizedBaseUrl(),
+                                fontSize = 12.sp,
+                                color = ios.secondaryLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
-                            text = uiState.statusDetail,
+                            text = if (showManualServerEditor) "收起" else "连接配置",
                             fontSize = 13.sp,
-                            color = ios.secondaryLabel
+                            color = ios.blue,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable { showManualServerEditor = !showManualServerEditor }
                         )
                     }
+
+                    IosHairlineDivider(startPadding = 16.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                copyToClipboard(context, uiState.config.apiToken, "个人 API Token 已复制")
+                            }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "个人 Token",
+                            fontSize = 14.5.sp,
+                            color = ios.label,
+                            modifier = Modifier.width(84.dp)
+                        )
+                        val maskedToken = if (uiState.config.apiToken.length > 10) {
+                            uiState.config.apiToken.take(8) + "••••" + uiState.config.apiToken.takeLast(4)
+                        } else {
+                            "••••••"
+                        }
+                        Text(
+                            text = maskedToken,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.5.sp,
+                            color = ios.secondaryLabel,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "复制 Token",
+                            tint = ios.blue,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+
+                    IosHairlineDivider(startPadding = 16.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showLogoutConfirm = true }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IosIconTile(
+                            icon = Icons.Default.Logout,
+                            backgroundColor = IosRedLight
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "退出登录 / 切换账号",
+                            fontSize = 15.sp,
+                            color = ios.red,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IosChevron()
+                    }
+                }
+            }
+
+            if (showManualServerEditor) {
+                Column {
+                    IosSectionHeader("高级连接配置")
+                    IosGroupedCard {
+                        IosLabeledInputRow(
+                            label = "服务器",
+                            value = serverUrl,
+                            onValueChange = { serverUrl = it },
+                            placeholder = "http://服务器地址:8787"
+                        )
+                        IosHairlineDivider(startPadding = 16.dp)
+                        IosLabeledInputRow(
+                            label = "Token",
+                            value = apiToken,
+                            onValueChange = { apiToken = it },
+                            placeholder = "hb_... 或 hbu_..."
+                        )
+                        IosHairlineDivider(startPadding = 16.dp)
+                        IosLabeledInputRow(
+                            label = "设备名",
+                            value = deviceName,
+                            onValueChange = { deviceName = it },
+                            placeholder = "Android Phone"
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    IosPrimaryButton(
+                        text = "保存配置并重连",
+                        onClick = {
+                            onSaveAndConnect(
+                                serverUrl,
+                                apiToken,
+                                deviceName,
+                                uiState.config.backgroundServiceEnabled
+                            )
+                            showManualServerEditor = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
 
-        // Section 2: Relay Server Credentials (Classic iOS grouped form rows)
-        Column {
-            IosSectionHeader("中继服务器")
-            IosGroupedCard {
-                IosLabeledInputRow(
-                    label = "服务器",
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    placeholder = "https://hook.yourdomain.com"
-                )
-                IosHairlineDivider(startPadding = 16.dp)
-                IosLabeledInputRow(
-                    label = "Token",
-                    value = apiToken,
-                    onValueChange = { apiToken = it },
-                    placeholder = "hb_..."
-                )
-                IosHairlineDivider(startPadding = 16.dp)
-                IosLabeledInputRow(
-                    label = "设备名",
-                    value = deviceName,
-                    onValueChange = { deviceName = it },
-                    placeholder = "Android Phone"
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            IosPrimaryButton(
-                text = "保存配置并连接",
-                onClick = {
-                    onSaveAndConnect(
-                        serverUrl,
-                        apiToken,
-                        deviceName,
-                        uiState.config.backgroundServiceEnabled
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        // Section 2.5: Integrated Komari Monitor & OpenList
+        // Section 2.5: Integrated Komari Monitor & OpenList (Server-synced per user)
         Column {
             Row(
                 modifier = Modifier
@@ -165,7 +440,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IosSectionHeader("服务监控与 OpenList")
+                IosSectionHeader("服务监控与 OpenList（云端同步）")
                 if (uiState.config.isConfigured) {
                     Text(
                         text = "从服务器同步",
@@ -202,12 +477,13 @@ fun SettingsScreen(
                     label = "网盘密码",
                     value = openListPass,
                     onValueChange = { openListPass = it },
-                    placeholder = "OpenList 密码"
+                    placeholder = "OpenList 密码",
+                    isPassword = true
                 )
             }
             Spacer(Modifier.height(10.dp))
             IosSecondaryButton(
-                text = "保存监控与网盘配置",
+                text = if (uiState.config.isConfigured) "保存并同步到服务器" else "保存监控与网盘配置",
                 onClick = {
                     onSaveExternalServices(komariUrl, openListUrl, openListUser, openListPass)
                 },
@@ -215,7 +491,7 @@ fun SettingsScreen(
             )
         }
 
-        // Section 3: Background Keep-Alive & Notifications (Textbook iOS Settings rows)
+        // Section 3: Background Keep-Alive & Notifications
         Column {
             IosSectionHeader("后台保活与通知")
             IosGroupedCard {
@@ -381,5 +657,94 @@ fun SettingsScreen(
         }
 
         Spacer(Modifier.height(12.dp))
+    }
+
+    if (showEditProfileDialog) {
+        var newDisplay by remember { mutableStateOf(uiState.config.displayName) }
+        var curPass by remember { mutableStateOf("") }
+        var newPass by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showEditProfileDialog = false },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("修改账号资料", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ios.label) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosGroupedCard {
+                        IosLabeledInputRow(
+                            label = "昵称",
+                            value = newDisplay,
+                            onValueChange = { newDisplay = it },
+                            placeholder = "显示名称",
+                            labelWidth = 64.dp
+                        )
+                        IosHairlineDivider(startPadding = 16.dp)
+                        IosLabeledInputRow(
+                            label = "旧密码",
+                            value = curPass,
+                            onValueChange = { curPass = it },
+                            placeholder = "不改密码可留空",
+                            labelWidth = 64.dp,
+                            isPassword = true
+                        )
+                        IosHairlineDivider(startPadding = 16.dp)
+                        IosLabeledInputRow(
+                            label = "新密码",
+                            value = newPass,
+                            onValueChange = { newPass = it },
+                            placeholder = "至少 6 位（留空不改）",
+                            labelWidth = 64.dp,
+                            isPassword = true
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateProfile(newDisplay, curPass, newPass)
+                        showEditProfileDialog = false
+                    }
+                ) {
+                    Text("保存", color = ios.blue, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditProfileDialog = false }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
+    }
+
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            containerColor = ios.cardBackground,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("退出当前账号？", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ios.label) },
+            text = {
+                Text(
+                    text = "退出后将停止本机实时推送并清除本地登录态；你的消息、专属链接和配置仍安全保存在服务器，随时可重新登录恢复。",
+                    fontSize = 14.sp,
+                    color = ios.secondaryLabel
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutConfirm = false
+                        onLogout()
+                    }
+                ) {
+                    Text("确认退出", color = ios.red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) {
+                    Text("取消", color = ios.secondaryLabel)
+                }
+            }
+        )
     }
 }

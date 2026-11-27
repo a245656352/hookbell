@@ -1,14 +1,17 @@
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.js';
-import { HookBellDb } from './db.js';
+import { ADMIN_USER_ID, HookBellDb } from './db.js';
 import { WsHub } from './wsHub.js';
 import { createRequestHandler } from './router.js';
 
 export function createHookBellServer(overrides = {}) {
   const config = loadConfig(overrides);
-  const db = new HookBellDb(config.dbPath);
-  const wsHub = new WsHub({ adminToken: config.adminToken });
+  const db = new HookBellDb(config.dbPath, { adminToken: config.adminToken });
+  const wsHub = new WsHub({
+    adminToken: config.adminToken,
+    resolveUser: (token) => db.getUserByToken(token)
+  });
   const handler = createRequestHandler({ config, db, wsHub });
 
   const server = http.createServer((req, res) => {
@@ -55,13 +58,13 @@ if (isDirectRun) {
   const instance = createHookBellServer();
   instance.start().then((addr) => {
     const port = typeof addr === 'object' && addr ? addr.port : instance.config.port;
-    const channels = instance.db.listChannels();
+    const channels = instance.db.listChannels(ADMIN_USER_ID);
     const defaultCh = channels[0];
 
     console.log('====================================================');
-    console.log('🔔 HookBell Webhook Relay Server 已启动');
+    console.log('🔔 瑞通知 (HookBell) 多用户中继服务器已启动');
     console.log(`🌐 控制台地址:  http://localhost:${port}`);
-    console.log(`🔑 API Token:  ${instance.config.adminToken}`);
+    console.log(`🔑 AdminToken: ${instance.config.adminToken}`);
     if (defaultCh) {
       console.log(`📨 默认 Webhook: http://localhost:${port}/hook/${defaultCh.channel_key}`);
     }
