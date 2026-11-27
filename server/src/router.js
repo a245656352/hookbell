@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ADMIN_USER_ID } from './db.js';
 import { applyWebhookTemplate } from './templateEngine.js';
-import { renderWebUiHtml } from './webUi.js';
+import { getMobileUiBundle } from './mobileUi.js';
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -138,6 +138,134 @@ function resolveUserServices(user, config) {
   };
 }
 
+// Per-user cached OpenList tokens (in-memory only, refreshed automatically on 401)
+const openListTokenCache = new Map();
+
+async function fetchJsonWithTimeout(targetUrl, options = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(targetUrl, { ...options, signal: controller.signal });
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch {}
+    return { ok: res.ok, status: res.status, json, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchKomariSummary(komariUrl) {
+  const base = String(komariUrl || '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('尚未配置 Komari 监控地址');
+  const nodesRes = await fetchJsonWithTimeout(`${base}/api/nodes`, { headers: { Accept: 'application/json' } }, 8000);
+  if (!nodesRes.ok || !nodesRes.json || !Array.isArray(nodesRes.json.data)) {
+    throw new Error(`Komari 节点接口失败 (HTTP ${nodesRes.status})`);
+  }
+  const nodes = nodesRes.json.data.filter((n) => !n.hidden);
+  const nowMs = Date.now();
+
+  const servers = await Promise.all(
+    nodes.map(async (node) => {
+      let latest = null;
+      try {
+        const rec = await fetchJsonWithTimeout(`${base}/api/recent/${encodeURIComponent(node.uuid)}`, { headers: { Accept: 'application/json' } }, 6000);
+        if (rec.ok && rec.json && Array.isArray(rec.json.data) && rec.json.data.length > 0) {
+          latest = rec.json.data[rec.json.data.length - 1];
+        }
+      } catch {}
+
+      const updatedMs = latest?.updated_at ? Date.parse(latest.updated_at) : 0;
+      const online = Boolean(latest) && Number.isFinite(updatedMs) && (nowMs - updatedMs) <= 120000;
+      return {
+        uuid: node.uuid,
+        name: node.name || node.uuid,
+        region: node.region || '',
+        os: node.os || '',
+        arch: node.arch || '',
+        cpu_cores: Number(node.cpu_cores || 0),
+        weight: Number(node.weight || 0),
+        online,
+        cpu: Number(latest?.cpu?.usage || 0),
+        mem_used: Number(latest?.ram?.used || 0),
+        mem_total: Number(latest?.ram?.total || node.mem_total || 0),
+        disk_used: Number(latest?.disk?.used || 0),
+        disk_total: Number(latest?.disk?.total || node.disk_total || 0),
+        load1: Number(latest?.load?.load1 || 0),
+        net_up: Number(latest?.network?.up || 0),
+        net_down: Number(latest?.network?.down || 0),
+        total_up: Number(latest?.network?.totalUp || 0),
+        total_down: Number(latest?.network?.totalDown || 0),
+        uptime: Number(latest?.uptime || 0)
+      };
+    })
+  );
+
+  servers.sort((a, b) => (b.online - a.online) || (a.weight - b.weight) || a.name.localeCompare(b.name));
+  return servers;
+}
+
+async function loginOpenList(base, username, password) {
+  const res = await fetchJsonWithTimeout(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  }, 8000);
+  const token = res.json?.data?.token || '';
+  if (!res.ok || res.json?.code !== 200 || !token) {
+    throw new Error(res.json?.message || `OpenList 登录失败 (HTTP ${res.status})`);
+  }
+  return token;
+}
+
+async function callOpenListProxy(userId, svc, payload) {
+  const base = String(svc.openlist_url || '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('尚未配置 OpenList 网盘地址');
+  const cacheKey = `${userId}|${base}|${svc.openlist_username || ''}`;
+  let token = openListTokenCache.get(cacheKey) || '';
+
+  const ensureToken = async (forceRelogin) => {
+    if (!svc.openlist_username || !svc.openlist_password) return '';
+    if (!forceRelogin && token) return token;
+    token = await loginOpenList(base, svc.openlist_username, svc.openlist_password);
+    openListTokenCache.set(cacheKey, token);
+    return token;
+  };
+
+  const action = String(payload.action || 'list');
+  const endpoint = action === 'get' ? '/api/fs/get' : action === 'mkdir' ? '/api/fs/mkdir' : '/api/fs/list';
+  const reqBody = action === 'list'
+    ? { path: payload.path || '/', password: '', page: 1, per_page: 200, refresh: Boolean(payload.refresh) }
+    : action === 'get'
+      ? { path: payload.path || '/', password: '' }
+      : { path: payload.path || '' };
+
+  await ensureToken(false);
+
+  const runOnce = async () => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = token;
+    return fetchJsonWithTimeout(`${base}${endpoint}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(reqBody)
+    }, 12000);
+  };
+
+  let res = await runOnce();
+  if ((res.status === 401 || res.json?.code === 401) && svc.openlist_username && svc.openlist_password) {
+    await ensureToken(true);
+    res = await runOnce();
+  }
+  if (!res.ok || (res.json && res.json.code !== 200)) {
+    throw new Error(res.json?.message || `OpenList 请求失败 (HTTP ${res.status})`);
+  }
+  if (action === 'list') {
+    return { openlist_url: base, items: res.json?.data?.content || [] };
+  }
+  return { openlist_url: base, data: res.json?.data || null };
+}
+
 export function createRequestHandler({ config, db, wsHub }) {
   return async function handleRequest(req, res) {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -164,14 +292,44 @@ export function createRequestHandler({ config, db, wsHub }) {
       });
     }
 
-    // 2. Built-in Web Dashboard UI
-    if (method === 'GET' && pathname === '/') {
-      const html = renderWebUiHtml();
+    // 2. Built-in iOS Responsive Web App & Hot-Update Frontend Bundle
+    if ((method === 'GET' || method === 'HEAD') && (pathname === '/' || pathname === '/app')) {
+      const bundle = getMobileUiBundle();
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
-        'Content-Length': Buffer.byteLength(html)
+        'Content-Length': bundle.size,
+        'Cache-Control': 'no-cache'
       });
-      res.end(html);
+      if (method === 'HEAD') { res.end(); return; }
+      res.end(bundle.html);
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/app/ui-meta') {
+      const baseUrl = getBaseUrl(req, config);
+      const bundle = getMobileUiBundle();
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          ui_version: bundle.ui_version,
+          sha256: bundle.sha256,
+          size: bundle.size,
+          download_url: `${baseUrl}/api/app/ui-bundle`
+        }
+      });
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/app/ui-bundle') {
+      const bundle = getMobileUiBundle();
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': bundle.size,
+        'Cache-Control': 'no-store',
+        'X-UI-Version': bundle.ui_version,
+        'X-UI-Sha256': bundle.sha256
+      });
+      if (method === 'HEAD') { res.end(); return; }
+      res.end(bundle.html);
       return;
     }
 
@@ -538,6 +696,33 @@ export function createRequestHandler({ config, db, wsHub }) {
           return sendJson(res, 403, { ok: false, error: 'Forbidden: admin access required' });
         }
         return sendJson(res, 200, { ok: true, items: db.listUsersSummary() });
+      }
+
+      // Server-side Komari & OpenList Proxies (per-user credentials, zero CORS issues in App/Web)
+      if (method === 'GET' && pathname === '/api/proxy/komari') {
+        const svc = resolveUserServices(authUser, config);
+        if (!svc.komari_url) {
+          return sendJson(res, 200, { ok: true, komari_url: '', servers: [] });
+        }
+        try {
+          const servers = await fetchKomariSummary(svc.komari_url);
+          return sendJson(res, 200, { ok: true, komari_url: svc.komari_url, servers });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message || 'Komari 监控连接失败' });
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/proxy/openlist') {
+        const svc = resolveUserServices(authUser, config);
+        if (!svc.openlist_url) {
+          return sendJson(res, 400, { ok: false, error: '尚未配置 OpenList 网盘地址' });
+        }
+        try {
+          const out = await callOpenListProxy(userId, svc, bodyJson);
+          return sendJson(res, 200, { ok: true, ...out });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message || 'OpenList 请求失败' });
+        }
       }
 
       // GET / PUT /api/app/services — per-user Komari & OpenList settings saved on server

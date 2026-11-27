@@ -359,6 +359,20 @@ test('Multi-user registration, personal links, strict data isolation, and server
       headers: { Authorization: `Bearer ${adminToken}` }
     })).json();
     assert.equal(adminUsers.items.length, 3); // admin + alice + bob
+
+    // 5. Verify hot-update UI bundle metadata & SHA-256 match
+    const uiMetaRes = await fetch(`${baseUrl}/api/app/ui-meta`);
+    assert.equal(uiMetaRes.status, 200);
+    const uiMeta = (await uiMetaRes.json()).data;
+    assert.ok(uiMeta.ui_version);
+    assert.equal(uiMeta.sha256.length, 64);
+
+    const uiBundleRes = await fetch(`${baseUrl}/api/app/ui-bundle`);
+    assert.equal(uiBundleRes.status, 200);
+    const uiHtml = await uiBundleRes.text();
+    const computedHash = crypto.createHash('sha256').update(Buffer.from(uiHtml, 'utf8')).digest('hex');
+    assert.equal(computedHash, uiMeta.sha256);
+    assert.ok(uiHtml.includes('RuiBridge'));
   } finally {
     if (aliceWs) aliceWs.close();
     if (bobWs) bobWs.close();

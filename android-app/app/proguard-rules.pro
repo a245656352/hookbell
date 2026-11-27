@@ -1,6 +1,11 @@
-# Keep Kotlin metadata & annotations for serialization
--keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
+# Keep Kotlin metadata, annotations, and JavascriptInterface for WebView JSBridge
+-keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod, JavascriptInterface
 -dontnote kotlinx.serialization.AnnotationsKt
+
+# Keep Android WebView JavascriptInterface methods intact under R8
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
 # kotlinx.serialization runtime & generated serializers
 -keepclassmembers class kotlinx.serialization.json.** {
@@ -11,6 +16,8 @@
 }
 -keep,includedescriptorclasses class com.hookbell.app.data.** { *; }
 -keepclassmembers class com.hookbell.app.data.** { *; }
+-keep,includedescriptorclasses class com.hookbell.app.service.** { *; }
+-keepclassmembers class com.hookbell.app.service.** { *; }
 -keep,includedescriptorclasses class com.hookbell.app.**$$serializer { *; }
 
 # Keep OkHttp / Okio optional platform integrations without warnings
@@ -21,7 +28,7 @@
 -dontwarn org.openjsse.**
 -dontwarn org.bouncycastle.**
 
-# Keep AndroidX / Compose / Coroutines internals cleanly
+# Keep @Keep annotated members
 -keepclassmembers class * {
     @androidx.annotation.Keep <methods>;
     @androidx.annotation.Keep <fields>;

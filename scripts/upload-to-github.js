@@ -16,7 +16,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const TOKEN = (process.env.GITHUB_TOKEN || '').trim();
 const REPO_NAME = (process.argv[2] || 'hookbell').trim();
-const RELEASE_TAG = (process.env.RELEASE_TAG || 'v2.5.1').trim();
+const RELEASE_TAG = (process.env.RELEASE_TAG || 'v3.0.0').trim();
 const RELEASE_TITLE = (process.env.RELEASE_TITLE || `瑞通知 ${RELEASE_TAG}`).trim();
 const RELEASE_NOTES = (process.env.RELEASE_NOTES || '').trim();
 const COMMIT_MSG = (process.env.COMMIT_MSG || `release(${RELEASE_TAG}): update 瑞通知`).trim();
