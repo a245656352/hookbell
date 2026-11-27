@@ -3,6 +3,7 @@ package com.hookbell.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.hookbell.app.BuildConfig
 import com.hookbell.app.data.ApiClient
 import com.hookbell.app.data.AppReleaseInfo
 import com.hookbell.app.data.ChannelItem
@@ -668,6 +669,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resolveServerUrl(input: String): String {
+        val trimmed = input.trim().trimEnd('/')
+        if (trimmed.isNotBlank()) return trimmed
+        return BuildConfig.DEFAULT_SERVER_URL.trim().trimEnd('/')
+    }
+
     fun loginWithAccount(
         serverUrl: String,
         username: String,
@@ -675,9 +682,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         deviceName: String,
         onSuccess: () -> Unit = {}
     ) {
-        val cleanUrl = serverUrl.trim()
-        if (cleanUrl.isBlank() || username.isBlank() || password.isBlank()) {
-            _toastEvent.tryEmit("请完整填写服务器地址、用户名和密码")
+        val cleanUrl = resolveServerUrl(serverUrl)
+        if (cleanUrl.isBlank()) {
+            _toastEvent.tryEmit("请先设置服务器地址")
+            return
+        }
+        if (username.isBlank() || password.isBlank()) {
+            _toastEvent.tryEmit("请输入用户名和密码")
             return
         }
         viewModelScope.launch {
@@ -735,9 +746,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         deviceName: String,
         onSuccess: () -> Unit = {}
     ) {
-        val cleanUrl = serverUrl.trim()
-        if (cleanUrl.isBlank() || username.isBlank() || password.isBlank()) {
-            _toastEvent.tryEmit("请完整填写服务器地址、用户名和密码")
+        val cleanUrl = resolveServerUrl(serverUrl)
+        if (cleanUrl.isBlank()) {
+            _toastEvent.tryEmit("请先设置服务器地址")
+            return
+        }
+        if (username.isBlank() || password.isBlank()) {
+            _toastEvent.tryEmit("请输入用户名和密码")
             return
         }
         viewModelScope.launch {
@@ -819,8 +834,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveAndConnect(serverUrl: String, apiToken: String, deviceName: String, bgEnabled: Boolean) {
+        val resolvedUrl = resolveServerUrl(serverUrl)
         val updated = _uiState.value.config.copy(
-            serverUrl = serverUrl.trim(),
+            serverUrl = resolvedUrl,
             apiToken = apiToken.trim(),
             deviceName = deviceName.trim().ifBlank { "Android" },
             backgroundServiceEnabled = bgEnabled

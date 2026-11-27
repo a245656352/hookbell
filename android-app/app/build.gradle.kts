@@ -23,6 +23,10 @@ val releaseStoreFilePath = signingProp("storeFile", "RUINOTIFY_STORE_FILE")
 val releaseStorePassword = signingProp("storePassword", "RUINOTIFY_STORE_PASSWORD")
 val releaseKeyAlias = signingProp("keyAlias", "RUINOTIFY_KEY_ALIAS")
 val releaseKeyPassword = signingProp("keyPassword", "RUINOTIFY_KEY_PASSWORD")
+val defaultServerUrl = signingProp("defaultServerUrl", "RUINOTIFY_DEFAULT_SERVER_URL")
+    .trimEnd('/')
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 val resolvedKeystoreFile = if (releaseStoreFilePath.isNotEmpty()) {
     val direct = file(releaseStoreFilePath)
     if (direct.exists()) direct else rootProject.file(releaseStoreFilePath)
@@ -41,8 +45,10 @@ android {
         applicationId = "com.hookbell.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "2.5.0"
+        versionCode = 11
+        versionName = "2.5.1"
+
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -88,6 +94,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

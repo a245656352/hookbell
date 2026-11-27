@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hookbell.app.BuildConfig
 import com.hookbell.app.service.AppUpdater
 import com.hookbell.app.service.ConnectionState
 import com.hookbell.app.ui.theme.IosColors
@@ -70,7 +71,18 @@ fun SettingsScreen(
 ) {
     val ios = IosColors
     val context = LocalContext.current
-    var serverUrl by remember(uiState.config.serverUrl) { mutableStateOf(uiState.config.serverUrl) }
+    val builtinDefaultUrl = BuildConfig.DEFAULT_SERVER_URL.trim().trimEnd('/')
+    val hasBuiltinServer = builtinDefaultUrl.isNotBlank()
+    val initialCustomUrl = remember(uiState.config.serverUrl) {
+        val cur = uiState.config.serverUrl.trim().trimEnd('/')
+        if (hasBuiltinServer && (cur.isBlank() || cur.equals(builtinDefaultUrl, ignoreCase = true))) {
+            ""
+        } else {
+            cur
+        }
+    }
+    var customServerUrl by remember(initialCustomUrl) { mutableStateOf(initialCustomUrl) }
+    var showCustomServerField by remember { mutableStateOf(!hasBuiltinServer) }
     var apiToken by remember(uiState.config.apiToken) { mutableStateOf(uiState.config.apiToken) }
     var deviceName by remember(uiState.config.deviceName) { mutableStateOf(uiState.config.deviceName) }
     var komariUrl by remember(uiState.config.komariUrl) { mutableStateOf(uiState.config.komariUrl) }
@@ -115,13 +127,15 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 IosGroupedCard {
-                    IosLabeledInputRow(
-                        label = "服务器",
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        placeholder = "http://服务器地址:8787"
-                    )
-                    IosHairlineDivider(startPadding = 16.dp)
+                    if (showCustomServerField) {
+                        IosLabeledInputRow(
+                            label = "服务器",
+                            value = customServerUrl,
+                            onValueChange = { customServerUrl = it },
+                            placeholder = if (hasBuiltinServer) "留空使用默认服务器" else "https://hook.yourdomain.com"
+                        )
+                        IosHairlineDivider(startPadding = 16.dp)
+                    }
                     when (authMode) {
                         0 -> {
                             IosLabeledInputRow(
@@ -189,11 +203,12 @@ fun SettingsScreen(
                     },
                     onClick = {
                         if (uiState.isAuthLoading) return@IosPrimaryButton
+                        val targetUrl = customServerUrl.trim().ifBlank { builtinDefaultUrl }
                         when (authMode) {
-                            0 -> onLogin(serverUrl, authUsername, authPassword, deviceName)
-                            1 -> onRegister(serverUrl, authUsername, authPassword, authDisplayName, deviceName)
+                            0 -> onLogin(targetUrl, authUsername, authPassword, deviceName)
+                            1 -> onRegister(targetUrl, authUsername, authPassword, authDisplayName, deviceName)
                             else -> onSaveAndConnect(
-                                serverUrl,
+                                targetUrl,
                                 apiToken,
                                 deviceName,
                                 uiState.config.backgroundServiceEnabled
@@ -202,13 +217,38 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "每个账号独立隔离并自动分配专属 Webhook 与 Server酱 链接，消息与配置均保存在服务器。",
-                    fontSize = 12.sp,
-                    color = ios.secondaryLabel,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "每个账号独立隔离，消息与配置均保存在云端。",
+                        fontSize = 12.sp,
+                        color = ios.secondaryLabel,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (hasBuiltinServer) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (showCustomServerField) "使用默认节点" else "自定义服务器",
+                            fontSize = 12.sp,
+                            color = ios.blue,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable {
+                                if (showCustomServerField) {
+                                    customServerUrl = ""
+                                    showCustomServerField = false
+                                } else {
+                                    showCustomServerField = true
+                                }
+                            }
+                        )
+                    }
+                }
             }
         } else {
             // Apple ID style Profile Card
@@ -309,7 +349,11 @@ fun SettingsScreen(
                                 color = ios.label
                             )
                             Text(
-                                text = uiState.config.normalizedBaseUrl(),
+                                text = if (hasBuiltinServer && uiState.config.normalizedBaseUrl().equals(builtinDefaultUrl, ignoreCase = true)) {
+                                    "瑞通知官方云节点"
+                                } else {
+                                    "自定义中继服务器"
+                                },
                                 fontSize = 12.sp,
                                 color = ios.secondaryLabel,
                                 maxLines = 1,
@@ -394,9 +438,9 @@ fun SettingsScreen(
                     IosGroupedCard {
                         IosLabeledInputRow(
                             label = "服务器",
-                            value = serverUrl,
-                            onValueChange = { serverUrl = it },
-                            placeholder = "http://服务器地址:8787"
+                            value = customServerUrl,
+                            onValueChange = { customServerUrl = it },
+                            placeholder = if (hasBuiltinServer) "留空使用默认云节点" else "https://hook.yourdomain.com"
                         )
                         IosHairlineDivider(startPadding = 16.dp)
                         IosLabeledInputRow(
@@ -418,7 +462,7 @@ fun SettingsScreen(
                         text = "保存配置并重连",
                         onClick = {
                             onSaveAndConnect(
-                                serverUrl,
+                                customServerUrl.trim().ifBlank { builtinDefaultUrl },
                                 apiToken,
                                 deviceName,
                                 uiState.config.backgroundServiceEnabled

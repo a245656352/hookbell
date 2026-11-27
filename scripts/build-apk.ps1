@@ -12,7 +12,7 @@ $sdkDir = Join-Path $tools 'android-sdk'
 $adbExe = Join-Path $sdkDir 'platform-tools\adb.exe'
 $androidAppDir = Join-Path $root 'android-app'
 $distDir = Join-Path $root 'dist'
-$versionName = '2.5.0'
+$versionName = '2.5.1'
 
 if (-not (Test-Path $gradleBat)) {
     throw '本地构建环境尚未安装，请先运行 scripts/setup-local-android.ps1'
